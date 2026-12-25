@@ -894,8 +894,9 @@ pub(crate) fn draw_summit_row(
         });
 }
 
-/// Inspector destro per la nazione estera selezionata (356px, come la web).
-/// Contenuto spostato, non duplicato, dai tab Stato/Mondo/Intelligence.
+/// Inspector destro per la nazione estera selezionata (356px, standard modale
+/// con header ottone, bandiera e pulsante di chiusura uniforme, #55).
+/// Ritorna `true` se l'utente ha cliccato Chiudi.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_inspector(
     ui: &mut egui::Ui,
@@ -910,271 +911,333 @@ pub(crate) fn draw_inspector(
     world_ui: &mut WorldUiState,
     overlay: &mut UiOverlayState,
     sfx: &mut SfxRequests,
-) {
-    // Header card: nation name + ISO pill + player role badge.
-    egui::Frame::new()
-        .fill(theme::BG_CARD)
-        .stroke(egui::Stroke::new(1.0, theme::BORDER_SUBTLE))
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
-        .inner_margin(egui::Margin::symmetric(10, 8))
+) -> bool {
+    let mut closed = false;
+    // Uniform modal-style header band: brass gradient + flag + title + Close X.
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let header = egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 14,
+            right: 10,
+            top: 11,
+            bottom: 10,
+        })
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(
-                    egui::RichText::new(&nation.name)
-                        .size(16.0)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                );
-                inspector_pill(
-                    ui,
-                    &nation.iso_num,
-                    theme::TEXT_SOFT_BRASS,
-                    theme::BRASS_SOFT,
-                    theme::BORDER_STRONG,
-                );
-                if world.5.player_government {
-                    inspector_pill(
-                        ui,
-                        "Governo",
-                        theme::TEXT_OK,
-                        theme::EMERALD_SOFT,
-                        theme::ACCENT_EMERALD,
+            ui.set_width((ui.available_width()).max(80.0));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                crate::flags::draw_flag(ui, &nation.iso_num, 18.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(
+                        egui::RichText::new("SCHEDA ESTERA")
+                            .size(9.0)
+                            .strong()
+                            .color(theme::ACCENT_BRASS),
                     );
-                } else {
-                    inspector_pill(
-                        ui,
-                        "Opposizione",
-                        theme::TEXT_WARN,
-                        theme::AMBER_SOFT,
-                        theme::ACCENT_AMBER,
-                    );
-                }
-            });
-        });
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for candidate in InspectorTab::ALL {
-            if theme::segmented_button(ui, candidate.title(), *tab == candidate, true).clicked() {
-                *tab = candidate;
-            }
-        }
-    });
-    // Local feedback banner (A05): visible even when the drawer is closed.
-    if !notice.message.is_empty() {
-        let mut clear_notice = false;
-        egui::Frame::new()
-            .fill(theme::BRASS_SOFT)
-            .stroke(egui::Stroke::new(1.0, theme::BORDER_STRONG))
-            .corner_radius(egui::CornerRadius::same(theme::RADIUS_SM))
-            .inner_margin(egui::Margin::symmetric(8, 6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    crate::icons::icon(ui, Icon::AlertTriangle, 14.0, theme::ACCENT_BRASS);
-                    let text_w = (ui.available_width() - 30.0).max(80.0);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(text_w, 0.0),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&notice.message)
-                                        .size(10.5)
-                                        .color(theme::TEXT_PRIMARY),
-                                )
-                                .wrap(),
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.label(
+                            egui::RichText::new(&nation.name)
+                                .size(15.0)
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        inspector_pill(
+                            ui,
+                            &nation.iso_num,
+                            theme::TEXT_SOFT_BRASS,
+                            theme::BRASS_SOFT,
+                            theme::BORDER_STRONG,
+                        );
+                        if world.5.player_government {
+                            inspector_pill(
+                                ui,
+                                "Governo",
+                                theme::TEXT_OK,
+                                theme::EMERALD_SOFT,
+                                theme::ACCENT_EMERALD,
                             );
-                        },
-                    );
+                        } else {
+                            inspector_pill(
+                                ui,
+                                "Opposizione",
+                                theme::TEXT_WARN,
+                                theme::AMBER_SOFT,
+                                theme::ACCENT_AMBER,
+                            );
+                        }
+                    });
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     if theme::icon_button(
                         ui,
                         Icon::Close,
                         ButtonVariant::Ghost,
                         ButtonSize::Small,
-                        Some("Chiudi messaggio"),
+                        Some("Chiudi scheda estera (Esc)"),
                     )
                     .clicked()
                     {
-                        clear_notice = true;
+                        sfx.play(SfxKind::UiClick);
+                        closed = true;
                     }
                 });
             });
-        if clear_notice {
-            notice.message.clear();
-        }
-    }
-    ui.add_space(6.0);
-    egui::ScrollArea::vertical().show(ui, |ui| match *tab {
-        InspectorTab::Overview => match selected_economy {
-            Some(economy) => {
-                let gap = 6.0;
-                let tile_w = ((ui.available_width() - gap) / 2.0).max(80.0);
-                let growth_color = if economy.gdp_growth_pct >= 0.0 {
-                    theme::TEXT_OK
-                } else {
-                    theme::TEXT_DANGER
-                };
-                let inflation_color = if economy.inflation_pct >= 5.0 {
-                    theme::TEXT_DANGER
-                } else if economy.inflation_pct >= 3.2 {
-                    theme::TEXT_WARN
-                } else {
-                    theme::TEXT_PRIMARY
-                };
-                let spread_color = if economy.spread_bps > 220.0 {
-                    theme::TEXT_DANGER
-                } else if economy.spread_bps > 140.0 {
-                    theme::TEXT_WARN
-                } else {
-                    theme::TEXT_PRIMARY
-                };
-                let treasury_color = if economy.treasury_b < 0.0 {
-                    theme::TEXT_DANGER
-                } else {
-                    theme::TEXT_PRIMARY
-                };
-                egui::Grid::new("inspector_overview_tiles")
-                    .num_columns(2)
-                    .spacing([gap, gap])
-                    .show(ui, |ui| {
-                        inspector_stat_tile(
-                            ui,
-                            tile_w,
-                            "PIL",
-                            &format!("{:.2} mld $", economy.gdp_b),
-                            theme::TEXT_PRIMARY,
-                        );
-                        inspector_stat_tile(
-                            ui,
-                            tile_w,
-                            "Crescita",
-                            &format!("{:.2}%", economy.gdp_growth_pct),
-                            growth_color,
-                        );
-                        ui.end_row();
-                        inspector_stat_tile(
-                            ui,
-                            tile_w,
-                            "Inflazione",
-                            &format!("{:.2}%", economy.inflation_pct),
-                            inflation_color,
-                        );
-                        inspector_stat_tile(
-                            ui,
-                            tile_w,
-                            "Debito/PIL",
-                            &format!("{:.2}%", economy.debt_to_gdp_pct),
-                            theme::TEXT_PRIMARY,
-                        );
-                        ui.end_row();
-                        inspector_stat_tile(
-                            ui,
-                            tile_w,
-                            "Spread",
-                            &format!("{:.1} pb", economy.spread_bps),
-                            spread_color,
-                        );
-                        inspector_stat_tile(
-                            ui,
-                            tile_w,
-                            "Cassa",
-                            &format!("{:.2} mld $", economy.treasury_b),
-                            treasury_color,
-                        );
-                        ui.end_row();
-                    });
-                ui.add_space(6.0);
+        });
+    let header_rect = header.response.rect;
+    ui.painter().set(
+        bg_idx,
+        theme::vertical_gradient_shape(
+            header_rect,
+            egui::CornerRadius {
+                nw: theme::RADIUS_LG,
+                ne: theme::RADIUS_LG,
+                sw: 0,
+                se: 0,
+            },
+            egui::Color32::from_rgba_unmultiplied(200, 174, 116, 28),
+            egui::Color32::from_rgba_unmultiplied(18, 23, 29, 16),
+        ),
+    );
+    ui.painter().hline(
+        header_rect.x_range(),
+        header_rect.bottom() - 0.5,
+        egui::Stroke::new(1.0, theme::BORDER_SUBTLE),
+    );
+
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width()).max(80.0));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for candidate in InspectorTab::ALL {
+                    if theme::segmented_button(ui, candidate.title(), *tab == candidate, true)
+                        .clicked()
+                    {
+                        *tab = candidate;
+                    }
+                }
+            });
+            // Local feedback banner (A05): visible even when the drawer is closed.
+            if !notice.message.is_empty() {
+                ui.add_space(4.0);
+                let mut clear_notice = false;
                 egui::Frame::new()
-                    .fill(theme::BG_CARD)
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER_SUBTLE))
-                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
-                    .inner_margin(egui::Margin::symmetric(9, 7))
+                    .fill(theme::BRASS_SOFT)
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER_STRONG))
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_SM))
+                    .inner_margin(egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        for (label, value) in [
-                            (
-                                "Saldo mese",
-                                format!("{:.2} mld $", economy.monthly_balance_b),
-                            ),
-                            (
-                                "Disoccupazione",
-                                format!("{:.2}%", economy.unemployment_pct),
-                            ),
-                            (
-                                "Energia",
-                                format!("{:.2}%", economy.energy_reserve_ratio * 100.0),
-                            ),
-                            (
-                                "Ricerca",
-                                format!(
-                                    "{:.1} / {:.1} / {:.1}",
-                                    economy.research[0], economy.research[1], economy.research[2]
-                                ),
-                            ),
-                        ] {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(label)
-                                        .size(10.0)
-                                        .color(theme::TEXT_SECONDARY),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            egui::RichText::new(&value)
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            crate::icons::icon(ui, Icon::AlertTriangle, 14.0, theme::ACCENT_BRASS);
+                            let text_w = (ui.available_width() - 30.0).max(80.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(text_w, 0.0),
+                                egui::Layout::top_down(egui::Align::LEFT),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&notice.message)
                                                 .size(10.5)
-                                                .strong()
                                                 .color(theme::TEXT_PRIMARY),
-                                        );
-                                    },
-                                );
-                            });
-                        }
+                                        )
+                                        .wrap(),
+                                    );
+                                },
+                            );
+                            if theme::icon_button(
+                                ui,
+                                Icon::Close,
+                                ButtonVariant::Ghost,
+                                ButtonSize::Small,
+                                Some("Chiudi messaggio"),
+                            )
+                            .clicked()
+                            {
+                                clear_notice = true;
+                            }
+                        });
                     });
-                if world.4.eu_federated && economy.has_alliance("UE") {
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("★ FEDERAZIONE EUROPEA")
-                            .size(10.5)
-                            .strong()
-                            .color(theme::ACCENT_BRASS),
+                if clear_notice {
+                    notice.message.clear();
+                }
+            }
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().show(ui, |ui| match *tab {
+                InspectorTab::Overview => match selected_economy {
+                    Some(economy) => {
+                        let gap = 6.0;
+                        let tile_w = ((ui.available_width() - gap) / 2.0).max(80.0);
+                        let growth_color = if economy.gdp_growth_pct >= 0.0 {
+                            theme::TEXT_OK
+                        } else {
+                            theme::TEXT_DANGER
+                        };
+                        let inflation_color = if economy.inflation_pct >= 5.0 {
+                            theme::TEXT_DANGER
+                        } else if economy.inflation_pct >= 3.2 {
+                            theme::TEXT_WARN
+                        } else {
+                            theme::TEXT_PRIMARY
+                        };
+                        let spread_color = if economy.spread_bps > 220.0 {
+                            theme::TEXT_DANGER
+                        } else if economy.spread_bps > 140.0 {
+                            theme::TEXT_WARN
+                        } else {
+                            theme::TEXT_PRIMARY
+                        };
+                        let treasury_color = if economy.treasury_b < 0.0 {
+                            theme::TEXT_DANGER
+                        } else {
+                            theme::TEXT_PRIMARY
+                        };
+                        egui::Grid::new("inspector_overview_tiles")
+                            .num_columns(2)
+                            .spacing([gap, gap])
+                            .show(ui, |ui| {
+                                inspector_stat_tile(
+                                    ui,
+                                    tile_w,
+                                    "PIL",
+                                    &format!("{:.2} mld $", economy.gdp_b),
+                                    theme::TEXT_PRIMARY,
+                                );
+                                inspector_stat_tile(
+                                    ui,
+                                    tile_w,
+                                    "Crescita",
+                                    &format!("{:.2}%", economy.gdp_growth_pct),
+                                    growth_color,
+                                );
+                                ui.end_row();
+                                inspector_stat_tile(
+                                    ui,
+                                    tile_w,
+                                    "Inflazione",
+                                    &format!("{:.2}%", economy.inflation_pct),
+                                    inflation_color,
+                                );
+                                inspector_stat_tile(
+                                    ui,
+                                    tile_w,
+                                    "Debito/PIL",
+                                    &format!("{:.2}%", economy.debt_to_gdp_pct),
+                                    theme::TEXT_PRIMARY,
+                                );
+                                ui.end_row();
+                                inspector_stat_tile(
+                                    ui,
+                                    tile_w,
+                                    "Spread",
+                                    &format!("{:.1} pb", economy.spread_bps),
+                                    spread_color,
+                                );
+                                inspector_stat_tile(
+                                    ui,
+                                    tile_w,
+                                    "Cassa",
+                                    &format!("{:.2} mld $", economy.treasury_b),
+                                    treasury_color,
+                                );
+                                ui.end_row();
+                            });
+                        ui.add_space(6.0);
+                        egui::Frame::new()
+                            .fill(theme::BG_CARD)
+                            .stroke(egui::Stroke::new(1.0, theme::BORDER_SUBTLE))
+                            .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
+                            .inner_margin(egui::Margin::symmetric(9, 7))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for (label, value) in [
+                                    (
+                                        "Saldo mese",
+                                        format!("{:.2} mld $", economy.monthly_balance_b),
+                                    ),
+                                    (
+                                        "Disoccupazione",
+                                        format!("{:.2}%", economy.unemployment_pct),
+                                    ),
+                                    (
+                                        "Energia",
+                                        format!("{:.2}%", economy.energy_reserve_ratio * 100.0),
+                                    ),
+                                    (
+                                        "Ricerca",
+                                        format!(
+                                            "{:.1} / {:.1} / {:.1}",
+                                            economy.research[0],
+                                            economy.research[1],
+                                            economy.research[2]
+                                        ),
+                                    ),
+                                ] {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(label)
+                                                .size(10.0)
+                                                .color(theme::TEXT_SECONDARY),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(&value)
+                                                        .size(10.5)
+                                                        .strong()
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                            },
+                                        );
+                                    });
+                                }
+                            });
+                        if world.4.eu_federated && economy.has_alliance("UE") {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new("★ FEDERAZIONE EUROPEA")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(theme::ACCENT_BRASS),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        draw_services_kpi(ui, economy);
+                        ui.add_space(6.0);
+                        draw_butterfly(ui, economy);
+                        ui.add_space(6.0);
+                        draw_history_sparklines(ui, economy);
+                    }
+                    None => {
+                        ui.label("Economia non ancora portata");
+                    }
+                },
+                InspectorTab::Diplomacy => {
+                    draw_inspector_diplomacy(
+                        ui,
+                        nation,
+                        selected_economy,
+                        clock,
+                        world,
+                        economies,
+                        notice,
+                        news,
+                        world_ui,
+                        overlay,
+                        sfx,
                     );
                 }
-                ui.add_space(6.0);
-                draw_services_kpi(ui, economy);
-                ui.add_space(6.0);
-                draw_butterfly(ui, economy);
-                ui.add_space(6.0);
-                draw_history_sparklines(ui, economy);
-            }
-            None => {
-                ui.label("Economia non ancora portata");
-            }
-        },
-        InspectorTab::Diplomacy => {
-            draw_inspector_diplomacy(
-                ui,
-                nation,
-                selected_economy,
-                clock,
-                world,
-                economies,
-                notice,
-                news,
-                world_ui,
-                overlay,
-                sfx,
-            );
-        }
-        InspectorTab::Intel => {
-            draw_inspector_intel(ui, nation, clock, world, economies, notice);
-        }
-    });
+                InspectorTab::Intel => {
+                    draw_inspector_intel(ui, nation, clock, world, economies, notice);
+                }
+            });
+        });
+    closed
 }
 
 /// Same short sentence in every panel when opposition actions are blocked

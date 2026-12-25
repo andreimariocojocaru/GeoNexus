@@ -48,16 +48,17 @@ testati restano raggiungibili da `crate::ui`.
 | `intel.rs` | Agenzie (`Agency::dossier`), budget, posture, operazioni, sanzioni a strumenti (`SanctionInstrument`: commercio, finanza, energia) e coda rappresaglia IA (`pending_sanction_retaliation`, #6), relazioni |
 | `war.rs` | Fronti (`WarFront.allies` co-belligeranti #8), difesa in pace, forze, direttive/priorità, briefing, trattati, occupazione/annessione |
 | `news.rs` | `NewsDraft`/`NewsItem` strutturati e `NewsLog` in memoria (categoria, gravità, titolo, corpo, nazione; max 100 voci) |
-| `save.rs` | `NativeSave`, salvataggi multi-slot JSON (`SaveFile`/`SaveMeta`/`SAVE_VERSION`), validazione, migrazione, reset apertura |
+| `save.rs` | `NativeSave`, salvataggi multi-slot JSON (`SaveFile`/`SaveMeta`/`SAVE_VERSION`), diagnostica file danneggiati/incompatibili (`scan_save_slots`/`SaveSlotDiagnostic`), export/import backup (`export_save_backup`/`import_save_backup`), migrazione single-slot, reset apertura |
 
 ### Geografia, rendering, camera
 
 | Modulo | Ruolo |
 |---|---|
-| `countries.rs` | `Nation`, caricamento GeoJSON 50m embedded, mesh paesi globo/mappa, palette HOI4, colore controllore, recolor per modo, bordi ribbon, centroidi |
-| `map.rs` | Mappa piatta strategica: geometrie, province admin-1, texture terreno, etichette, bordi |
-| `globe.rs` | Presentazioni Politica/Geografica del globo, texture Blue Marble embedded in quella geografica, atmosfera Fresnel custom (shader WGSL embedded), graticola, stelle |
-| `camera.rs` | Camera orbitale/pan/zoom con easing, clamp e input tastiera/mouse; fit iniziale safe-area della mappa piatta |
+| `countries.rs` | `Nation`, caricamento GeoJSON 50m embedded, mesh paesi globo/mappa, palette cartografica calda, colore controllore, recolor per modo, bordi ribbon sottili, centroidi/estensione (`NationCentroid`) e indice terraferma per validazione impianti (`CountryLandIndex`) |
+| `cities.rs` | `WorldCities`: massimo 5 capoluoghi/città principali per ciascuna delle 173 nazioni (curati per le maggiori + capitale e ancore admin-1 per le altre) |
+| `map.rs` | Mappa piatta strategica: geometrie, province admin-1 (`ProvinceIndex`/`find_province_with_index`), texture terreno, bordi sottili |
+| `globe.rs` | Presentazioni Politica/Geografica del globo, texture Blue Marble embedded in quella geografica, atmosfera Fresnel custom (shader WGSL embedded), marker centrali compatti su terraferma (`resolve_nation_plant_coords`), graticola, stelle |
+| `camera.rs` | Camera orbitale/pan/zoom con easing, apertura iniziale sull'Europa, drag naturale non invertito, focus mirato per nazione (`nation_focus_target`), mappa piatta 2D full-screen clamped ai bordi senza sfondo vuoto |
 | `picking.rs` | Hover/selezione nazione, `NationPaint`/`nation_look`, `ShellPointerBlock` per non cliccare dietro i pannelli |
 | `view.rs` | Visibilità di globo, mappa, atmosfera e stelle in base a vista/fase/qualità |
 | `sea.rs` | Rotte marittime: griglia terra/mare 0.5°, A*, smoothing, cache, stretti |
@@ -69,9 +70,10 @@ testati restano raggiungibili da `crate::ui`.
 
 | Modulo | Ruolo |
 |---|---|
-| `ui/` | Shell egui modulare (nessun file sopra ~2.500 righe): `mod.rs` (stati condivisi, `NationUiPlugin`, shortcut, riesportazioni), `shell.rs` (`draw_nation_panel`, geometria, `ShellState`), `labels.rs`, `tooltip.rs`, `hud.rs`, `ticker.rs`, `drawer.rs`, `rail.rs`, `map_controls.rs`, `widgets.rs`, `crisis.rs`, `start.rs`, `session.rs`, `actions.rs`, `clock.rs`, `tests.rs` (test UI) |
-| `ui/inspector/` | Inspector estero: `mod.rs` (helper, `draw_inspector`, trattati/vertici), `negotiator.rs` (Negoziatore Trattati), `diplomacy.rs`, `intel.rs` |
-| `ui/tabs/` | Un modulo per tab: `state.rs` (Stato/Overview), `government.rs`, `economy.rs`, `energy.rs`, `politics.rs`, `world.rs`, `war.rs`, `intelligence.rs`, `news.rs` |
+| `ui/` | Shell egui modulare (nessun file sopra ~2.500 righe): `mod.rs` (stati condivisi, `NationUiPlugin`, shortcut, riesportazioni), `shell.rs` (`draw_nation_panel`, geometria, `ShellState`), `labels.rs` (etichette paesi con estensione e fade allo zoom, capoluoghi, contorno provincia per segmento senza spike), `plants.rs` (icone vettoriali 2D centrali su mappa/globo e posizionamento interattivo su terraferma `#69`), `tooltip.rs`, `hud.rs`, `ticker.rs`, `drawer.rs`, `rail.rs`, `map_controls.rs`, `widgets.rs`, `crisis.rs`, `start.rs`, `session.rs`, `actions.rs`, `clock.rs`, `tests.rs` (test UI) |
+| `ui/inspector/` | Inspector estero (header uniforme stile modale con bandiera e chiusura `#55`): `mod.rs` (helper, `draw_inspector`, trattati/vertici), `negotiator.rs` (Negoziatore Trattati), `diplomacy.rs`, `intel.rs` |
+| `ui/tabs/` | Un modulo per tab: `state.rs` (Stato/Overview), `government.rs` (con modali Nomina/Dossier uniformati), `economy.rs`, `energy.rs` (costruzione interattiva/auto centrali), `politics.rs`, `world.rs`, `war.rs`, `intelligence.rs` (con dossier estero su selezione `#55`), `news.rs` |
+| `flags.rs` | Bandiere vettoriali 3:2 procedurali per tutte le 173 nazioni (`draw_flag`/`paint_flag`), nessuna dipendenza esterna |
 | `theme.rs` | Token war-room (colori, raggi, spaziature), `apply_theme`, API bottoni/input/meter |
 | `modals.rs` | Modali Pausa, Impostazioni, Salva/Carica, FPS badge; restituiscono esiti puri a `ui/` |
 | `overlay.rs` | Stato overlay/modali e scorciatoie da tastiera condivise |
@@ -86,13 +88,11 @@ default e Geografica è selezionabile dal dock flottante solo in vista Globo. La
 mappa piatta e i sei valori `MapMode` restano invariati; Blue Marble e fill paese
 traslucidi si applicano alla presentazione geografica del globo.
 
-Il primo frame della mappa piatta calcola l'area sicura dai rettangoli logici validi
-della shell in `ShellPointerBlock`, inclusi quelli flottanti, e applica il fit una
-sola volta con margine del 10% e tetto `MAP_MAX_HEIGHT = 820`. Con drawer e
-inspector servono circa 598 unità a 1600×900 e 801 a 1280×720; a 1200×720 ne
-servono circa 1033, quindi il tetto può lasciare parte del mondo ritagliata. Non è
-un fit garantito per ogni dimensione; dopo il primo framing pan e zoom restano
-all'utente.
+La mappa piatta 2D apre e rimane vincolata a pieno schermo (`map_max_fit_height` e
+`clamp_map_center` sui bordi reali `[-180, 180] × [y_min, y_max]`): anche allo zoom
+minimo la mappa copre l'intero viewport senza margini vuoti esterni. Sul globo 3D
+la camera apre sull'Europa (`47°N, 5°E`) e plana con zoom mirato sulla nazione
+selezionata (`nation_focus_target`).
 
 ## Flusso di simulazione
 
@@ -210,9 +210,12 @@ un eventuale `.blend` è solo sorgente di authoring e non viene caricato a runti
   Test dedicati in `save.rs` coprono old-save senza notizie, senza ordini di guerra,
   senza identità politici/cooldown, senza roster completo e senza storico UE/
   strumenti di sanzione. Validazione su day, ISO, range numerici, duplicati.
-- Multi-slot: `SaveFile` con `version` (`SAVE_VERSION`), `slot`, `savedAt`, `meta`
-  e `data`; nomi file con `sanitize_slot`; il vecchio `slot.json` viene migrato al
-  primo avvio.
+- Multi-slot e backup (`#61`): `SaveFile` con `version` (`SAVE_VERSION`), `slot`,
+  `savedAt`, `meta` e `data`; nomi file con `sanitize_slot`; `scan_save_slots`
+  ordina gli slot validi dal più recente e segnala i file JSON danneggiati o con
+  versione incompatibile (`SaveSlotDiagnostic`); `export_save_backup` e
+  `import_save_backup` gestiscono backup in `saves/backups/`; il vecchio `slot.json`
+  viene migrato al primo avvio con copia `.bak`.
 - Percorsi: `save::runtime_base_dir()` = cartella crate in debug
   (`native/saves`, `native/_userdata`), cartella dell'EXE in release
   (`saves/`, `_userdata/` accanto all'eseguibile portable).

@@ -1,9 +1,9 @@
-# Stato GeoNexus — 2026-12-25
+# Stato GeoNexus — 2026-12-26
 
-Fotografia del progetto sul motore Rust nativo. Base: `main` a `895151b` (con
-PR #44–#48 + `#42`, `#5`, `#6`, `#8`, `#9`, `#10`, `#22` e orologio 24h) più
-bilanciamento economia/energia (manovra unificata tasse+spesa e vincolo carico
-base/intermittenti) e le issue P3 `#38`, `#37`, `#36`. Il codice TypeScript è
+Fotografia del progetto sul motore Rust nativo. Base: `main` a `5b0f3cb` (con
+PR #44–#48, PR #68, PR #72 per `#58`/`#59`/`#60`, `#42`, `#5`, `#6`, `#8`, `#9`,
+`#10`, `#22`, P3 `#38`/`#37`/`#36` e orologio 24h) più issue `#69`, `#55`, `#61`,
+`#11` e rifiniture mappa/globo/bandiere/capoluoghi. Il codice TypeScript è
 congelato e non fa più parte del piano di sviluppo (vedi
 [LEGACY-TYPESCRIPT.md](LEGACY-TYPESCRIPT.md)).
 
@@ -22,15 +22,15 @@ procedurale in memoria.
 |---|---|---|
 | Simulazione mondo 2026 | 173 nazioni seminate da `native/assets/world_2026.json` (embedded nel binario); tick giornaliero e chiusura mensile | `economy.rs`, `game.rs`, `blocs.rs`, `events.rs` |
 | Economia e fisco | PIL, crescita, inflazione, disoccupazione, debito/PIL, spread, cassa, bilancio, 6 leve fiscali + 7 voci di spesa unificate nella **Manovra di Bilancio** (`TaxManeuverDraft`/`confirm_tax_maneuver` con consenso persistito nei gruppi sociali e shock `#42`/austerità), curva di Laffer a campana (`#42`), **ricerca selettiva su 3 programmi** (`active_research`, `#10`), **rigenerazione CP ricalibrata** (`monthly_political_capital_gain`, `#36`), inflazione/mercato, shock petrolio, clima e siccità, **rappresaglia IA a sanzioni** (`#6`); snapshot Day-0 sincronizzato con news e breakdown KPI per HUD (`compute_nation_breakdowns`) | `economy.rs` |
-| Energia | Riserva energetica, **bilanciamento carico base vs intermittenti** (`intermittent_grid_penalty` sopra 60%/72% con accumuli), **affidabilità reale dei fornitori energetici** (`compute_partner_energy_reliability`, `#38`), prezzo elettricità, centrali (Gas, Carbone, Solare, Eolico, Idro, Nucleare), dismissione/costruzione, UI KPI/mix/card impianti | `economy.rs` |
+| Energia | Riserva energetica, **bilanciamento carico base vs intermittenti** (`intermittent_grid_penalty` sopra 60%/72% con accumuli), **affidabilità reale dei fornitori energetici** (`compute_partner_energy_reliability`, `#38`), prezzo elettricità, centrali (Gas, Carbone, Solare, Eolico, Idro, Nucleare) con **posizionamento interattivo su terraferma** (`ui/plants.rs`, `#69`) e icone 2D/3D per tipologia, dismissione/costruzione, UI KPI/mix/card impianti | `economy.rs`, `ui/plants.rs`, `globe.rs` |
 | Politica e istituzioni | Governo/opposizione, **Parlamento dinamico** (`#37`: iter 15–30 gg `ActiveBill`, franchi tiratori su margini stretti, negoziazione con singoli partiti, **Coesione di Coalizione** con rischio dimissioni/crisi, **abrogazione leggi** `repeal_law`), gruppi sociali, scioperi, elezioni, campagna, azioni parlamentari di opposizione (incluso Ostruzionismo), **Promesse di Legislatura (3)** anche in Governo Subito, **caduta governo → Opposizione giocabile**, **Crisi del Debito/Commissariamento** a 3 scelte e **Rapporto Trimestrale** opzionale (`#38`), gabinetto (9 ministeri, 14 tratti, 4 direttive con **trade-off reali** `#36`, Rapporto Intelligence estero `#9`, scandali, tecnocrati), politici e ritratti su 17 culture (pool rumeno `#22`) | `politics.rs`, `laws.rs`, `cabinet.rs`, `campaign.rs`, `mandate.rs`, `politicians.rs`, `politician_pools.rs`, `portraits.rs` |
 | Diplomazia e intelligence | 11 azioni diplomatiche (alleanza con news e test `#5`), 12 trattati in apertura + negoziazione (valutazione probabilità/fattori, proponi, rinnova, revoca), vertici ufficiali su 6 track con cooldown, **contropartite/condizioni reali** (`#36`) e storico (`exchange_log`), alleanze (UE, NATO, G7, BRICS+, ASEAN, MERCOSUR), proposta Federazione Europea, sanzioni (commercio/finanza/energia) con rappresaglia IA (`#6`), agenzie e operazioni intelligence | `diplomacy.rs`, `foreign.rs`, `intel.rs`, `blocs.rs` |
 | Guerra | Fronti attivi (apertura Russia-Ucraina), difesa in pace (`#32`), dichiarazione/pace con costi in Capitale Politico, **co-belligeranti alleati** (`WarFront.allies`, `#8`), direttive e priorità rinforzi, briefing tattico, trattati a capitolazione (status quo, riparazioni, occupazione, annessione), difesa alleati dinamica, colore controllore | `war.rs`, `foreign.rs`, `economy.rs`, `countries.rs`, `ui/` |
-| Mappa e globo | Globo 3D e mappa piatta HOI4 con confini 50m embedded, bordi ribbon, province admin-1, palette HOI4, 6 modi colore (Politica, PIL pro capite, Energia, Debito, Clima, Blocco), etichette con budget/declutter, atmosfera Fresnel WGSL a doppio rim, oceano e rilievi procedurali equirettangolari, marker 3D centrali con tooltip e toggle, legenda contestuale vista, graticola, stelle, camera orbitale con easing | `countries.rs`, `map.rs`, `globe.rs`, `camera.rs`, `picking.rs`, `view.rs`, `shaders/atmosphere.wgsl` |
+| Mappa e globo | Globo 3D (avvio centrato sull'Europa, drag verticale diretto) e mappa piatta 2D full-screen con clamp rigido ai bordi, confini 50m sottili/definiti, palette calde su 6 modi colore (Politica, PIL pro capite, Energia, Debito, Clima, Blocco), etichette nazioni con estensione proporzionale e fade trasparente in zoom-in, **max 5 capoluoghi per nazione** (`cities.rs`), evidenziazione provincia segmento-per-segmento senza artefatti di giunzione, atmosfera Fresnel WGSL a doppio rim, oceano e rilievi procedurali equirettangolari, icone centrali 2D/3D su terraferma (`CountryLandIndex`) con tooltip e toggle `Centrali`, legenda contestuale vista, graticola, stelle, camera orbitale con easing e focus nazione in Nuova Partita | `countries.rs`, `map.rs`, `globe.rs`, `cities.rs`, `camera.rs`, `picking.rs`, `view.rs`, `ui/plants.rs`, `shaders/atmosphere.wgsl` |
 | Mare e rotte | Rotte marittime A* su griglia terra/mare 0.5°, navi mercantili e aerei come sagome 3D lungo le rotte, archi rotta trade/energia/guerra | `sea.rs`, `ships.rs`, `planes.rs`, `routes.rs`, `icon_mesh.rs` |
-| Shell e UI | HUD 58px con 5 KPI cliccabili (breakdown in popover), data con pill `IN PAUSA`, clock Pausa/1x/2x/4x/8x con `selected-paused`, rail flottante a icone con scroll e badge, drawer flottante `clamp(460,34vw,540)`, inspector estero flottante con Negoziatore Trattati/Vertici/Storico, ticker full-width a 5 news cliccabili, tab Notizie a card+filtri, Overview con strip KPI e catena causa-effetto, tooltip clampato, modali theme (Pausa/Impostazioni/Salva-Carica/Crisi-Esito/Dossier/Nomina) con backdrop corretto, schermata iniziale a due viste | `ui/`, `theme.rs`, `modals.rs`, `overlay.rs`, `icons.rs` |
+| Shell e UI | HUD 58px con **173 bandiere vettoriali** (`flags.rs`) e 5 KPI cliccabili (breakdown in popover), data con pill `IN PAUSA`, clock Pausa/1x/2x/4x/8x con `selected-paused`, rail flottante a icone con scroll e badge, drawer flottante `clamp(460,34vw,540)`, inspector estero flottante con header modale standardizzato (`#55`) e Negoziatore Trattati/Vertici/Storico, tab Intelligence popolato per target estero (`#55`), ticker full-width a 5 news cliccabili, tab Notizie a card+filtri, Overview con strip KPI e catena causa-effetto, tooltip clampato, modali theme (Pausa/Impostazioni/Salva-Carica con Export-Import/Crisi-Esito/Dossier/Nomina) con backdrop corretto, schermata iniziale flottante integrata sulla mappa | `ui/`, `flags.rs`, `theme.rs`, `modals.rs`, `overlay.rs`, `icons.rs` |
 | Audio | Musica procedurale in PCM 48 kHz in memoria: 2 stem di 96 s (80 BPM) — base a 4 sezioni su progressione Dm–Bb–F–C–Gm–Dm–Bb–A e stem di tensione attivato da guerra/crisi con crossfade — più SFX UI/allerta invariati; nessun file audio, nessuna dipendenza | `audio.rs` |
-| Salvataggi e impostazioni | Save multi-slot validati in JSON; in sviluppo in `native/saves/` e `native/_userdata/`, nella build release accanto all'EXE; migrazione del vecchio slot singolo | `save.rs`, `settings.rs`, `overlay.rs` |
+| Salvataggi e impostazioni | Save multi-slot validati in JSON con diagnostica slot corrotti/incompatibili in UI, rimozione sicura, timestamp formattati e **Export/Import backup** (`#61`); in sviluppo in `native/saves/` e `native/_userdata/`, nella build release accanto all'EXE; migrazione del vecchio slot singolo | `save.rs`, `settings.rs`, `overlay.rs`, `modals.rs` |
 
 ## Blocchi di porting
 
@@ -166,6 +166,83 @@ base `8e37663`), **in attesa della verifica visiva/uditiva**:
   Actions mensile); nessun bot npm sul codice congelato.
 
 ## Baseline storica e5deb6b (2026-12-24)
+
+### Giro 2026-12-26 — Issue `#69`, `#55`, `#61`, `#11` + Mappa/Globo/Bandiere/Capoluoghi
+
+Sopra `origin/main` (`5b0f3cb`), solo motore Rust (`native/`) e `docs/`:
+
+- **`#69` (Corrente — centrali elettriche)**:
+  - Rimossi i grandi cilindri gialli sproporzionati su globo/mappa; sostituiti con
+    badge vettoriali 2D dedicati per tipologia (`ui/plants.rs::paint_plant_badge`,
+    visibili su Mappa 2D e Globo 3D con toggle dock `Centrali`) e piccoli marker 3D
+    compatti taggati `GlobeSurface` in `globe.rs`.
+  - Aggiunto `CountryLandIndex` (`countries.rs`) con verifica punto-in-poligono e
+    campionamento `sample_land_sites` rigorosamente su terraferma (niente più
+    anelli concentrici in mare).
+  - Modalità di posizionamento interattivo (`PlantPlacementState`,
+    `draw_plant_placement_overlay`, `economy.rs::build_player_plant_at` con
+    `lat`/`lon` opzionali `#[serde(default)]`): dal tab Energia il pulsante
+    `Posiziona` apre il banner con validatore live verde/rosso terra/acqua e click
+    su mappa/globo (`Esc`/tasto destro annulla; disponibile anche `Auto`).
+- **`#55` (Intelligence estero & standard modali)**:
+  - `intel.rs::TargetIntelSummary`, `Agency::target_summary`,
+    `Agency::active_network_targets`: il tab Intelligence (`ui/tabs/intelligence.rs`)
+    e l'inspector (`ui/inspector/intel.rs`) mostrano dossier di target estero,
+    operazioni/reti attive, stato vuoto chiaro e vista sola lettura all'Opposizione.
+  - Standardizzati header ottone con bandiera e pulsante chiusura `X` dell'inspector
+    estero (`ui/inspector/mod.rs`) e delle modali Dossier/Nomina
+    (`ui/tabs/government.rs`) con chiusura coerente su backdrop e `Esc`.
+- **`#61` (Salvataggi, validazione e backup)**:
+  - `save.rs::scan_save_slots`, `SaveSlotDiagnostic`, `SaveScanReport`,
+    `check_save_version`, `format_saved_timestamp`, `export_save_backup`,
+    `list_backup_files`, `import_save_backup`, `delete_corrupted_file`, campo
+    `nation_iso` in `SaveMeta`.
+  - La modale Salva/Carica (`modals.rs`, `overlay.rs`, `ui/session.rs`) espone
+    timestamp leggibili, bandiere nazionali, avvisi espliciti sui file corrotti o
+    incompatibili con rimozione sicura, e funzioni di Export/Import backup.
+- **`#11` (Documentazione architettura)**:
+  - Aggiornato `docs/ARCHITECTURE.md` al motore Rust nativo, al Blocco 5 e ai
+    nuovi moduli `cities.rs`, `flags.rs` e `ui/plants.rs`.
+- **Mappa, Globo, Menu iniziale, Bandiere e Capoluoghi**:
+  - **Avvio sull'Europa e menu integrato**: camera iniziale puntata sull'Europa
+    (`47°N, 5°E`, distanza `5.1`), etichette paesi visibili già nel menu iniziale
+    con pannello flottante inserito sulla mappa (`ui/start.rs`, `camera.rs`).
+  - **173 bandiere vettoriali** (`flags.rs`): disegni dedicati 3:2 per tutte le
+    173 nazioni di `world_2026.json` senza nuove dipendenze Cargo, usati in Nuova
+    Partita, HUD, Dossier, Inspector, Tooltip, Mondo, Guerra, Pausa e Salvataggi.
+  - **Focus nazione in Nuova Partita**: click su una nazione nella lista (es.
+    Italia, Stati Uniti) centra e zooma fluidamente anche col cursore sul menu,
+    con framing continentale dedicato (`camera.rs::nation_focus_target`).
+  - **Drag globo corretto**: rimossa l'inversione verticale nella rotazione con
+    trascinamento mouse (`camera.rs::apply_orbit`).
+  - **Mappa 2D a pieno schermo**: `initial_map_frame`, `sync_camera_mode` e
+    `clamp_map_center` riempiono l'intero viewport senza margini vuoti esterni e
+    bloccano pan/zoom-out entro i confini della mappa.
+  - **Palette più calde e confini raffinati**: colori politici e tematici più
+    caldi e leggibili (`countries.rs`) con confini più sottili e definiti su Mappa
+    2D (`map.rs`) e Globo 3D (`countries.rs`).
+  - **Etichette paesi e capoluoghi**: nomi dei paesi scalati lungo l'estensione
+    del paese con fade trasparente allo zoom ravvicinato (`ui/labels.rs`);
+    massimo 5 capoluoghi reali per ciascuna delle 173 nazioni (`cities.rs`,
+    es. Italia: Roma, Milano, Torino, Napoli, Palermo; Francia: Parigi, Lione,
+    Marsiglia, Lille, Bordeaux; Spagna: Madrid, Barcellona, Valencia, Siviglia,
+    Bilbao).
+  - **Fix riga dorata obliqua su Irlanda del Sud**: `draw_province_highlight`
+    (`ui/labels.rs`) disegna ora bordo segmento-per-segmento (`clipped_segment_pieces`
+    + `line_segment`, eliminando lo spike miter sul vertice a 180° di Munster
+    `IE-M`) e seleziona la provincia tramite `hovered_province_index` (`picking.rs`).
+
+Gate Rust eseguiti in `native/` il 2026-12-26:
+
+- `cargo fmt --check` → exit 0
+- `cargo clippy --all-targets -- -D warnings` → exit 0 (0 warning)
+- `cargo test` → **381 passed, 0 failed, 0 ignored**
+- Nessuna modifica al TypeScript congelato (`src/`, `electron/`, `package*.json`)
+  né a `native/Cargo.toml`/`native/Cargo.lock`.
+
+**Non verificati a schermo**: prova visiva/manuale e gameplay live di tutte le
+modifiche sopra indicate; nessuna issue (`#69`, `#55`, `#61`, `#11`) è dichiarata
+"fatta" né chiusa automaticamente.
 
 ### Giro 2026-12-25 — Polish UI/Globo/Mappa `#52`, `#53`, `#54` (prossima release)
 

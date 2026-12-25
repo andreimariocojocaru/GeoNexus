@@ -52,13 +52,14 @@ pub const STAR_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 const BLUE_MARBLE_URI: &str =
     "embedded://geonexus_native/assets/earth/world.topo.bathy.200401.3x5400x2700.png";
 
-// Plant markers: shared meshes/materials built once, deterministic ring
-// offsets around each nation's capital (no per-plant coordinates exist in
-// the simulation data).
-pub const PLANT_MARKER_RADIUS: f32 = GLOBE_RADIUS + 0.065;
+// Plant markers (#69): compact, well-proportioned miniature pins seated flush
+// on the globe shell (tagged GlobeSurface so they never leak onto the 2D map),
+// placed at explicit player-chosen coordinates or verified interior land sites
+// (never in concentric circles over water).
+pub const PLANT_MARKER_RADIUS: f32 = GLOBE_RADIUS + 0.022;
 const PLANTS_PER_RING: usize = 8;
-const PLANT_MARKER_BASE_RADIUS_DEG: f32 = 2.2;
-const PLANT_MARKER_RING_STEP_DEG: f32 = 1.7;
+const PLANT_MARKER_BASE_RADIUS_DEG: f32 = 0.65;
+const PLANT_MARKER_RING_STEP_DEG: f32 = 0.55;
 const PLANT_MARKER_MAX_LAT: f32 = 80.0;
 
 pub struct GlobePlugin;
@@ -1059,14 +1060,16 @@ fn setup_plant_marker_assets(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    // Compact, cleanly scaled miniature beacons (#69: replaces the oversized
+    // cylinders/blocks that previously dominated the map).
     let meshes = PlantKind::ALL.map(|kind| {
         let mesh: Mesh = match kind {
-            PlantKind::Gas => Cylinder::new(0.014, 0.076).into(),
-            PlantKind::Coal => Cuboid::new(0.052, 0.050, 0.052).into(),
-            PlantKind::Solar => Cuboid::new(0.072, 0.016, 0.044).into(),
-            PlantKind::Wind => Cylinder::new(0.009, 0.090).into(),
-            PlantKind::Hydro => Cuboid::new(0.066, 0.034, 0.032).into(),
-            PlantKind::Nuclear => Cylinder::new(0.030, 0.060).into(),
+            PlantKind::Gas => Cylinder::new(0.0055, 0.020).into(),
+            PlantKind::Coal => Cuboid::new(0.015, 0.014, 0.015).into(),
+            PlantKind::Solar => Cuboid::new(0.018, 0.006, 0.014).into(),
+            PlantKind::Wind => Cylinder::new(0.0038, 0.024).into(),
+            PlantKind::Hydro => Cuboid::new(0.017, 0.010, 0.011).into(),
+            PlantKind::Nuclear => Cylinder::new(0.0085, 0.018).into(),
         };
         meshes.add(mesh)
     });
@@ -1081,6 +1084,42 @@ fn setup_plant_marker_assets(
     commands.insert_resource(PlantMarkerAssets { meshes, materials });
 }
 
+/// Resolve geographic `(lat, lon)` coordinates for every plant of a nation:
+/// explicit player-chosen coordinates win; remaining plants are distributed
+/// strictly over interior land polygons via `CountryLandIndex` (never water).
+pub(crate) fn resolve_nation_plant_coords(
+    iso_num: &str,
+    economy: &NationEconomy,
+    land_index: Option<&crate::countries::CountryLandIndex>,
+) -> Vec<(PlantInfo, f32, f32)> {
+    let infos = economy.plant_infos();
+    let auto_needed = infos
+        .iter()
+        .filter(|p| p.lat.is_none() || p.lon.is_none())
+        .count();
+    let auto_sites = if let Some(index) = land_index {
+        index.sample_land_sites(iso_num, economy.lat as f32, economy.lon as f32, auto_needed)
+    } else {
+        (0..auto_needed)
+            .map(|i| plant_marker_lat_lon(economy.lat as f32, economy.lon as f32, i))
+            .collect()
+    };
+    let mut auto_iter = auto_sites.into_iter();
+    infos
+        .into_iter()
+        .enumerate()
+        .map(|(index, plant)| {
+            let (lat, lon) = match (plant.lat, plant.lon) {
+                (Some(la), Some(lo)) => (la, lo),
+                _ => auto_iter.next().unwrap_or_else(|| {
+                    plant_marker_lat_lon(economy.lat as f32, economy.lon as f32, index)
+                }),
+            };
+            (plant, lat, lon)
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sync_plant_markers(
     mut commands: Commands,
@@ -1089,6 +1128,7 @@ fn sync_plant_markers(
     focus: Res<crate::picking::NationFocus>,
     layer: Res<PlantMarkerLayer>,
     assets: Option<Res<PlantMarkerAssets>>,
+    land_index: Option<Res<crate::countries::CountryLandIndex>>,
     economies: Query<(&crate::countries::Nation, &NationEconomy)>,
     markers: Query<Entity, With<PlantMarker>>,
     mut hovered: ResMut<HoveredPlantMarker>,
@@ -1123,8 +1163,9 @@ fn sync_plant_markers(
         else {
             continue;
         };
-        for (index, plant) in economy.plant_infos().into_iter().enumerate() {
-            let (lat, lon) = plant_marker_lat_lon(economy.lat as f32, economy.lon as f32, index);
+        for (plant, lat, lon) in
+            resolve_nation_plant_coords(&nation.iso_num, economy, land_index.as_deref())
+        {
             desired.push((
                 PlantMarkerInfo::from_plant(
                     &nation.iso_num,
@@ -1163,6 +1204,7 @@ fn sync_plant_markers(
         let index = info.kind.index();
         commands.spawn((
             Name::new(format!("PlantMarker {}", info.kind.key())),
+            GlobeSurface,
             PlantMarker { info: info.clone() },
             Mesh3d(assets.meshes[index].clone()),
             MeshMaterial3d(assets.materials[index].clone()),

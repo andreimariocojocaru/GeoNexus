@@ -165,12 +165,16 @@ pub(crate) fn draw_hover_tooltip(
                 .inner_margin(egui::Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.set_width(220.0);
-                    ui.label(
-                        egui::RichText::new(format!("{} ({})", nation.name, nation.iso_num))
-                            .size(13.0)
-                            .strong()
-                            .color(crate::theme::TEXT_PRIMARY),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        crate::flags::draw_flag(ui, &nation.iso_num, 14.0);
+                        ui.label(
+                            egui::RichText::new(format!("{} ({})", nation.name, nation.iso_num))
+                                .size(13.0)
+                                .strong()
+                                .color(crate::theme::TEXT_PRIMARY),
+                        );
+                    });
                     if let Some(province) = hovered_province {
                         ui.label(
                             egui::RichText::new(format!("Provincia: {province}"))

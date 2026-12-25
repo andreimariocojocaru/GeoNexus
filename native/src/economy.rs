@@ -3553,7 +3553,7 @@ impl NationEconomy {
         self.plants.len() as u32
     }
 
-    /// Read-only snapshot of the nation's power plants for globe markers.
+    /// Read-only snapshot of the nation's power plants for map/globe markers.
     pub(crate) fn plant_infos(&self) -> Vec<PlantInfo> {
         self.plants
             .iter()
@@ -3561,6 +3561,8 @@ impl NationEconomy {
                 kind: plant.kind,
                 capacity_gw: plant.capacity_gw,
                 build_days_left: plant.build_days_left,
+                lat: plant.lat,
+                lon: plant.lon,
             })
             .collect()
     }
@@ -3680,6 +3682,8 @@ impl NationEconomy {
             build_days_left: 0,
             maintenance_b: 0.14,
             co2_per_gw: 2.2,
+            lat: None,
+            lon: None,
         });
     }
 
@@ -3897,6 +3901,7 @@ impl NationEconomy {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_plant(
         &mut self,
         kind: PlantKind,
@@ -3904,6 +3909,8 @@ impl NationEconomy {
         day: u32,
         month: u8,
         treaty: TreatyMods,
+        lat: Option<f32>,
+        lon: Option<f32>,
     ) {
         let (capacity_gw, cost_b, build_days) = plant_blueprint(kind);
         let next_treasury = round2(self.treasury_b - cost_b);
@@ -3922,6 +3929,8 @@ impl NationEconomy {
             build_days_left: build_days,
             maintenance_b: plant_blueprint_maintenance(kind),
             co2_per_gw: 0.0,
+            lat,
+            lon,
         });
         for group in &mut self.social_groups {
             let delta = match kind {
@@ -4362,6 +4371,10 @@ pub(crate) struct PlantInfo {
     pub kind: PlantKind,
     pub capacity_gw: f64,
     pub build_days_left: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lat: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lon: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, Deserialize)]
@@ -4374,6 +4387,10 @@ struct PlantSeed {
     maintenance_b: f64,
     #[serde(default)]
     co2_per_gw: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lat: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lon: Option<f32>,
 }
 
 impl PlantSeed {
@@ -4539,7 +4556,7 @@ fn run_major_ai(
             };
             let grid = grid_snapshot(nations);
             let mods = treaty_mods(&iso, &grid, wars, diplomacy);
-            nations[index].start_plant(pick, market, day, month, mods);
+            nations[index].start_plant(pick, market, day, month, mods, None, None);
         }
         if nations[index].debt_to_gdp_pct > 150.0 && nations[index].monthly_balance_b < 0.0 {
             let nation = &mut nations[index];
@@ -4945,6 +4962,7 @@ pub fn decommission_player_plant(
     })
 }
 
+#[cfg(test)]
 pub fn build_player_plant(
     nations: &mut [NationEconomy],
     market: &GlobalMarket,
@@ -4952,6 +4970,23 @@ pub fn build_player_plant(
     diplomacy: &DiplomacyState,
     day: u32,
     kind: &str,
+    government: bool,
+) -> Result<String, String> {
+    build_player_plant_at(
+        nations, market, wars, diplomacy, day, kind, None, None, government,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_player_plant_at(
+    nations: &mut [NationEconomy],
+    market: &GlobalMarket,
+    wars: &ActiveWars,
+    diplomacy: &DiplomacyState,
+    day: u32,
+    kind: &str,
+    lat: Option<f32>,
+    lon: Option<f32>,
     government: bool,
 ) -> Result<String, String> {
     if !government {
@@ -4976,11 +5011,26 @@ pub fn build_player_plant(
     if nations[index].treasury_b <= -30.0 {
         return Err("Cassa oltre il limite di debito".into());
     }
+    let coords = match (lat, lon) {
+        (Some(la), Some(lo)) if la.is_finite() && lo.is_finite() => {
+            let norm_lon = if (-180.0..=180.0).contains(&lo) {
+                lo
+            } else {
+                (lo + 180.0).rem_euclid(360.0) - 180.0
+            };
+            (Some(la.clamp(-84.0, 84.0)), Some(norm_lon))
+        }
+        _ => (None, None),
+    };
     let month = crate::game::GameClock { day }.month_index();
     let grid = grid_snapshot(nations);
     let mods = treaty_mods(player, &grid, wars, diplomacy);
-    nations[index].start_plant(kind, market, day, month, mods);
-    Ok("Cantiere avviato".into())
+    nations[index].start_plant(kind, market, day, month, mods, coords.0, coords.1);
+    Ok(if coords.0.is_some() {
+        format!("Cantiere {} avviato nel sito selezionato", kind.label_it())
+    } else {
+        "Cantiere avviato".into()
+    })
 }
 
 #[cfg(test)]
@@ -6002,6 +6052,37 @@ mod tests {
         let mut indexes: Vec<usize> = PlantKind::ALL.iter().map(|kind| kind.index()).collect();
         indexes.sort_unstable();
         assert_eq!(indexes, vec![0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn build_player_plant_at_persists_chosen_coordinates() {
+        let mut nations: Vec<NationEconomy> = world_isos()
+            .map(|iso| economy_for(iso).expect(iso))
+            .collect();
+        let market = GlobalMarket::default();
+        let wars = ActiveWars::default();
+        let diplomacy = DiplomacyState::default();
+        let msg = build_player_plant_at(
+            &mut nations,
+            &market,
+            &wars,
+            &diplomacy,
+            10,
+            "solar",
+            Some(45.46),
+            Some(9.19),
+            true,
+        )
+        .expect("build solar at Milan");
+        assert!(msg.contains("sito selezionato"), "{msg}");
+        let player = nations
+            .iter()
+            .find(|n| n.iso_num == player_iso())
+            .expect("player");
+        let last = player.plant_infos().pop().expect("last plant");
+        assert_eq!(last.kind, PlantKind::Solar);
+        assert!((last.lat.unwrap() - 45.46).abs() < 1e-4);
+        assert!((last.lon.unwrap() - 9.19).abs() < 1e-4);
     }
 
     #[test]

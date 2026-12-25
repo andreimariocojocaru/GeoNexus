@@ -8,8 +8,10 @@ pub(crate) struct ShellState<'w> {
     pub(crate) hovered_plant: Res<'w, HoveredPlantMarker>,
     pub(crate) focus: ResMut<'w, NationFocus>,
     pub(crate) gov_ui: ResMut<'w, GovernmentUiState>,
-    pub(crate) provinces: Option<Res<'w, crate::map::ProvinceLabels>>,
+    pub(crate) cities: Option<Res<'w, crate::cities::WorldCities>>,
+    pub(crate) land_index: Option<Res<'w, crate::countries::CountryLandIndex>>,
     pub(crate) province_index: Option<Res<'w, crate::map::ProvinceIndex>>,
+    pub(crate) placement: ResMut<'w, PlantPlacementState>,
     pub(crate) start_menu: ResMut<'w, StartMenuState>,
     pub(crate) world_ui: ResMut<'w, WorldUiState>,
     pub(crate) politics_ui: ResMut<'w, PoliticsUiState>,
@@ -232,6 +234,7 @@ pub(crate) fn draw_nation_panel(
     let selected_iso = focus.selected.clone();
     let hovered_iso = focus.hovered.clone();
     let hovered_province = focus.hovered_province.clone();
+    let hovered_province_index = focus.hovered_province_index;
     if **phase == PlayPhase::Running && world.7.objectives.is_empty() {
         if let Some(nation) = player_nation(&economies) {
             let had_outcome = world.7.outcome.is_some();
@@ -248,13 +251,11 @@ pub(crate) fn draw_nation_panel(
 
     let ctx = contexts.ctx_mut()?;
     if **phase == PlayPhase::Menu {
-        *block = ShellPointerBlock {
-            modal_open,
-            ..ShellPointerBlock::default()
-        };
-        draw_menu(
+        shell.placement.pending_kind = None;
+        let menu_rect = draw_menu(
             ctx,
             focus,
+            camera_focus,
             phase,
             view,
             &mut clock,
@@ -274,6 +275,24 @@ pub(crate) fn draw_nation_panel(
             sfx,
             &mut app_exit,
         );
+        *block = ShellPointerBlock {
+            panel: Some(ui_rect(menu_rect)),
+            modal_open,
+            ..ShellPointerBlock::default()
+        };
+        if !modal_open {
+            draw_globe_labels(
+                ctx,
+                &centroids,
+                &economies,
+                &cameras,
+                player_iso(),
+                selected_iso.as_deref(),
+                hovered_iso.as_deref(),
+                &block,
+                shell.cities.as_deref(),
+            );
+        }
         draw_fps_badge(ctx, settings, &shell.fps, true, false);
         // Settings & Save/Load modals also stack over the main menu.
         if overlay.settings_open && draw_settings_modal(ctx, overlay, settings, sfx) {
@@ -324,10 +343,16 @@ pub(crate) fn draw_nation_panel(
                         focus.selected = Some(player_iso().to_string());
                         focus.hovered = None;
                         focus.hovered_province = None;
+                        focus.hovered_province_index = None;
+                        let (lat, lon, dist) = crate::camera::nation_focus_target(
+                            &economy.iso_num,
+                            economy.lat as f32,
+                            economy.lon as f32,
+                        );
                         let next_nonce = camera_focus.nonce.wrapping_add(1).max(1);
-                        camera_focus.lat = economy.lat as f32;
-                        camera_focus.lon = economy.lon as f32;
-                        camera_focus.distance = 0.0;
+                        camera_focus.lat = lat;
+                        camera_focus.lon = lon;
+                        camera_focus.distance = dist;
                         camera_focus.nonce = next_nonce;
                     }
                     let mut hovered_chip: Option<HudKpi> = None;
@@ -585,15 +610,14 @@ pub(crate) fn draw_nation_panel(
                                         sfx.play(SfxKind::UiClick);
                                         switch_map_view(view, MapView::Globe, focus);
                                     }
-                                    if **view == MapView::Globe
-                                        && map_view_button(
-                                            ui,
-                                            "Centrali",
-                                            Icon::Zap,
-                                            marker_layer.visible,
-                                            "Marker centrali di giocatore/selezione: tipo e GW al passaggio",
-                                        )
-                                        .clicked()
+                                    if map_view_button(
+                                        ui,
+                                        "Centrali",
+                                        Icon::Zap,
+                                        marker_layer.visible,
+                                        "Mostra/nascondi le icone delle centrali su Mappa e Globo",
+                                    )
+                                    .clicked()
                                     {
                                         sfx.play(SfxKind::UiClick);
                                         marker_layer.visible = !marker_layer.visible;
@@ -841,6 +865,9 @@ pub(crate) fn draw_nation_panel(
                                                 &mut world,
                                                 &mut economies,
                                                 &mut notice,
+                                                &mut shell.placement,
+                                                overlay,
+                                                sfx,
                                             ),
                                             UiTab::Politics => draw_tab_politics(
                                                 ui,
@@ -897,6 +924,7 @@ pub(crate) fn draw_nation_panel(
         None
     };
     // Foreign nation inspector: floating card RIGHT_TOP (-14, 70), 356/324px.
+    let mut close_inspector = false;
     let inspector = selected
         .filter(|nation| nation.iso_num != player_iso())
         .map(|nation| {
@@ -918,10 +946,10 @@ pub(crate) fn draw_nation_panel(
                         .stroke(egui::Stroke::new(1.0, border))
                         .corner_radius(egui::CornerRadius::same(theme::RADIUS_LG))
                         .shadow(theme::shadow_glass())
-                        .inner_margin(egui::Margin::symmetric(12, 12))
+                        .inner_margin(egui::Margin::same(0))
                         .show(ui, |ui| {
-                            let inner_w = (width - 24.0).max(80.0);
-                            let inner_h = (max_height - 24.0).max(80.0);
+                            let inner_w = width;
+                            let inner_h = max_height.max(160.0);
                             let origin = ui.cursor().min;
                             ui.scope_builder(
                                 egui::UiBuilder::new()
@@ -932,7 +960,7 @@ pub(crate) fn draw_nation_panel(
                                     .layout(egui::Layout::top_down(egui::Align::Min)),
                                 |ui| {
                                     ui.set_width(inner_w);
-                                    draw_inspector(
+                                    if draw_inspector(
                                         ui,
                                         nation,
                                         &selected_economy,
@@ -945,12 +973,19 @@ pub(crate) fn draw_nation_panel(
                                         &mut shell.world_ui,
                                         overlay,
                                         sfx,
-                                    );
+                                    ) {
+                                        close_inspector = true;
+                                    }
                                 },
                             );
                         });
                 })
         });
+    if close_inspector {
+        focus.selected = Some(player_iso().to_string());
+        focus.hovered_province = None;
+        focus.hovered_province_index = None;
+    }
     let foreign_inspector_open = inspector.is_some();
     block.inspector = inspector.as_ref().map(|resp| ui_rect(resp.response.rect));
     block.hud = Some(ui_rect(hud.response.rect));
@@ -981,13 +1016,45 @@ pub(crate) fn draw_nation_panel(
             crate::picking::clear_map_hover(focus);
         }
     }
-    draw_hover_tooltip(
+    // 2D power plant vector badges on Map and Globe (#69).
+    let hovered_badge_plant = if **phase == PlayPhase::Running && !block.modal_open {
+        draw_plant_badges_overlay(
+            ctx,
+            **view,
+            marker_layer.visible,
+            &cameras,
+            &economies,
+            selected_iso.as_deref(),
+            shell.land_index.as_deref(),
+            &block,
+        )
+    } else {
+        None
+    };
+    let effective_hovered_plant = hovered_badge_plant.as_ref().or(hovered_plant.info.as_ref());
+    if shell.placement.pending_kind.is_none() {
+        draw_hover_tooltip(
+            ctx,
+            hovered,
+            hovered_economy.as_ref(),
+            hovered_province.as_deref(),
+            effective_hovered_plant,
+            &world.3,
+            &block,
+        );
+    }
+    draw_plant_placement_overlay(
         ctx,
-        hovered,
-        hovered_economy.as_ref(),
-        hovered_province.as_deref(),
-        hovered_plant.info.as_ref(),
-        &world.3,
+        **view,
+        &cameras,
+        shell.land_index.as_deref(),
+        &mut shell.placement,
+        &clock,
+        &mut world,
+        &mut economies,
+        &mut notice,
+        overlay,
+        sfx,
         &block,
     );
     draw_fps_badge(ctx, settings, &shell.fps, false, foreign_inspector_open);
@@ -1005,8 +1072,7 @@ pub(crate) fn draw_nation_panel(
     draw_crisis_modal(ctx, &mut clock, &mut world, &mut economies, &mut news);
     draw_outcome_modal(ctx, &clock, &mut world, &mut economies, &mut news, &mut tab);
     draw_quarterly_report_modal(ctx, &mut world);
-    // Nation labels: only in-game (never menu) and never over modals/backdrops
-    // (labels live in the Foreground layer above the modal backdrop).
+    // Nation labels and major cities (<= 5 per nation): never over modals.
     if **phase == PlayPhase::Running && !modal_open && !block.modal_open {
         match **view {
             MapView::Globe => draw_globe_labels(
@@ -1018,6 +1084,7 @@ pub(crate) fn draw_nation_panel(
                 selected_iso.as_deref(),
                 hovered_iso.as_deref(),
                 &block,
+                shell.cities.as_deref(),
             ),
             MapView::Map => draw_map_labels(
                 ctx,
@@ -1028,17 +1095,22 @@ pub(crate) fn draw_nation_panel(
                 selected_iso.as_deref(),
                 hovered_iso.as_deref(),
                 &block,
-                shell.provinces.as_deref(),
+                shell.cities.as_deref(),
             ),
         }
     }
-    // Admin-1 hover outline (web zoom >= 2.2 highlight, stroke only).
-    if **view == MapView::Map && **phase == PlayPhase::Running && !block.modal_open {
+    // Admin-1 hover outline (edge-by-edge safe drawing, no hairpin miter spikes).
+    if **view == MapView::Map
+        && **phase == PlayPhase::Running
+        && !block.modal_open
+        && shell.placement.pending_kind.is_none()
+    {
         if let Some((camera, cam_transform)) = cameras.iter().next() {
             draw_province_highlight(
                 ctx,
                 camera,
                 cam_transform,
+                hovered_province_index,
                 hovered_province.as_deref(),
                 shell.province_index.as_deref(),
             );

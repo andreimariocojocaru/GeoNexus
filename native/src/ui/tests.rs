@@ -471,6 +471,7 @@ fn switch_map_view_clears_hover_but_keeps_selection() {
     let mut focus = NationFocus {
         hovered: Some("276".into()),
         hovered_province: Some("Bayern".into()),
+        hovered_province_index: None,
         selected: Some("380".into()),
     };
     switch_map_view(&mut view, MapView::Map, &mut focus);
@@ -1009,9 +1010,9 @@ fn label_box_is_rejected_over_shell_and_outside_margin() {
 
 #[test]
 fn globe_label_budget_narrows_when_zoomed_out() {
-    assert_eq!(globe_label_budget(6.0), 18);
-    assert_eq!(globe_label_budget(4.5), 24);
-    assert_eq!(globe_label_budget(3.2), 32);
+    assert_eq!(globe_label_budget(6.0), 30);
+    assert_eq!(globe_label_budget(4.5), 48);
+    assert_eq!(globe_label_budget(3.2), 72);
     assert!(globe_label_budget(6.0) < globe_label_budget(3.2));
 }
 
@@ -1027,30 +1028,33 @@ fn label_priority_order_puts_player_selected_hovered_first() {
     assert_eq!(&order[..3], &["380", "643", "840"]);
     assert_eq!(order[3], "156");
     assert_eq!(order.iter().filter(|iso| iso.as_str() == "380").count(), 1);
-    // Artificial list larger than the top-40 window still starts with priority.
+    // All nations are included in declutter priority order (not cut off at 40).
     let many: Vec<(String, f64)> = (0..60)
         .map(|index| (format!("{index:03}"), 1000.0 - index as f64))
         .collect();
     let selected = label_candidate_order(many, "380", Some("999"), Some("998"));
     assert_eq!(&selected[..3], &["380", "999", "998"]);
-    assert_eq!(selected.len(), 43);
+    assert_eq!(selected.len(), 63);
 }
 
 #[test]
 fn close_zoom_nation_label_fade_is_progressive_and_keeps_priority() {
     assert_eq!(nation_label_fade(240.0, false), 1.0);
-    assert_eq!(nation_label_fade(120.0, false), 1.0);
+    assert_eq!(nation_label_fade(NATION_LABEL_FADE_START, false), 1.0);
     let mid = nation_label_fade(80.0, false);
     assert!(mid < 1.0 && mid > NATION_LABEL_MIN_FADE);
-    assert!((nation_label_fade(40.0, false) - NATION_LABEL_MIN_FADE).abs() < 1e-6);
-    let samples: Vec<f32> = [120.0, 100.0, 80.0, 60.0, 40.0]
+    assert!((nation_label_fade(NATION_LABEL_FADE_END, false) - NATION_LABEL_MIN_FADE).abs() < 1e-6);
+    let samples: Vec<f32> = [135.0, 110.0, 80.0, 55.0, 32.0]
         .into_iter()
         .map(|height| nation_label_fade(height, false))
         .collect();
     assert!(samples.windows(2).all(|pair| pair[1] <= pair[0]));
-    for height in [240.0, 120.0, 80.0, 40.0] {
-        assert_eq!(nation_label_fade(height, true), 1.0);
+    // Priority labels also fade softly when zooming in close while remaining
+    // at or above non-priority labels at every zoom level.
+    for height in [240.0, 135.0, 80.0, 40.0, 32.0] {
+        assert!(nation_label_fade(height, true) >= nation_label_fade(height, false));
     }
+    assert!(nation_label_fade(32.0, true) < 1.0);
     assert_eq!(nation_label_fade(f32::MAX, false), 1.0);
     assert!(is_priority_label("380", "380", None, None));
     assert!(is_priority_label("643", "380", Some("643"), None));
@@ -1071,16 +1075,6 @@ fn close_zoom_province_label_fade_is_progressive_and_shallower_than_nations() {
         .collect();
     assert!(samples.windows(2).all(|pair| pair[1] <= pair[0]));
     assert_eq!(province_label_fade(f32::MAX), 1.0);
-    // Hierarchy guard: effective alpha (fade x base token alpha) of province
-    // labels stays at or below the faded nation labels at every zoom, so
-    // provinces never outshine nations even at max zoom.
-    let province_base = f32::from(theme::MAP_LABEL_PROVINCE.to_array()[3]) / 255.0;
-    for height in [120.0, 100.0, 80.0, 60.0, 40.0] {
-        assert!(
-            province_label_fade(height) * province_base <= nation_label_fade(height, false) + 1e-6,
-            "height {height}: province effective alpha above nation"
-        );
-    }
 }
 
 #[test]

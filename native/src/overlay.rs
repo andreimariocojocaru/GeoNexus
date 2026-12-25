@@ -6,7 +6,9 @@ use bevy::prelude::*;
 use crate::audio::{SfxKind, SfxRequests};
 use crate::game::{ClockSpeed, GameSpeed};
 use crate::picking::NationFocus;
-use crate::save::{list_save_slots, save_dir, SaveSlotMeta};
+use crate::save::{
+    backup_dir, list_backup_files, save_dir, scan_save_slots, SaveSlotDiagnostic, SaveSlotMeta,
+};
 use crate::settings::DisplayMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -73,6 +75,12 @@ pub struct UiOverlayState {
     pub drawer_open: bool,
     pub save_slot_name: String,
     pub save_slots: Vec<SaveSlotMeta>,
+    /// Corrupted or incompatible `.json` files discovered in `saves/` (#61).
+    pub invalid_save_slots: Vec<SaveSlotDiagnostic>,
+    /// Exported `.json` backups present in `saves/backups/` (#61).
+    pub backup_files: Vec<String>,
+    /// Manual path / filename input for backup import in the Save/Load modal.
+    pub import_backup_input: String,
     pub save_notice: String,
     pub save_notice_is_error: bool,
     /// Slot armed for deletion in the Save/Load modal (two-step confirm).
@@ -98,6 +106,9 @@ impl Default for UiOverlayState {
             drawer_open: false,
             save_slot_name: "partita_1".into(),
             save_slots: Vec::new(),
+            invalid_save_slots: Vec::new(),
+            backup_files: Vec::new(),
+            import_backup_input: String::new(),
             save_notice: String::new(),
             save_notice_is_error: false,
             save_delete_confirm: None,
@@ -189,7 +200,10 @@ impl UiOverlayState {
     }
 
     pub fn refresh_saves(&mut self) {
-        self.save_slots = list_save_slots(&save_dir());
+        let report = scan_save_slots(&save_dir());
+        self.save_slots = report.valid;
+        self.invalid_save_slots = report.invalid;
+        self.backup_files = list_backup_files(&backup_dir());
     }
 
     pub fn close_all_overlays(&mut self) {
@@ -298,6 +312,7 @@ mod tests {
         let mut focus = NationFocus {
             hovered: Some("840".into()),
             hovered_province: Some("Lazio".into()),
+            hovered_province_index: None,
             selected: Some("380".into()),
         };
         let mut sfx = SfxRequests::default();

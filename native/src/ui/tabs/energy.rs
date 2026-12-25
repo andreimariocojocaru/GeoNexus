@@ -220,6 +220,9 @@ pub(crate) fn draw_tab_energy(
     world: &mut WorldResources,
     economies: &mut Query<(&Nation, &mut NationEconomy)>,
     notice: &mut SaveNotice,
+    placement: &mut PlantPlacementState,
+    overlay: &mut UiOverlayState,
+    sfx: &mut SfxRequests,
 ) {
     let government = world.5.player_government;
     let Some(economy) = selected_economy else {
@@ -434,7 +437,8 @@ pub(crate) fn draw_tab_energy(
         return;
     };
     let nuclear_locked = player_iso() == "380" && !player.has_law("nuclear_revival");
-    let mut build_kind: Option<&'static str> = None;
+    let mut start_placement: Option<&'static str> = None;
+    let mut auto_build_kind: Option<&'static str> = None;
     egui::Frame::new()
         .fill(crate::theme::BG_CARD)
         .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE))
@@ -442,17 +446,27 @@ pub(crate) fn draw_tab_energy(
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.label(
-                egui::RichText::new("Costruisci Nuove Centrali (Visibili su Mappa e Globo)")
+                egui::RichText::new("Costruisci Nuove Centrali (Scegli il Sito su Mappa o Globo)")
                     .size(12.0)
                     .strong()
                     .color(crate::theme::TEXT_PRIMARY),
+            );
+            ui.label(
+                egui::RichText::new(
+                    "Clicca \"Posiziona\" per scegliere esattamente dove costruire l'impianto sul territorio nazionale, oppure \"Auto\" per un sito automatico su terraferma.",
+                )
+                .size(10.5)
+                .color(crate::theme::TEXT_MUTED),
             );
             ui.add_space(4.0);
             for option in &PLANT_BUILD_OPTIONS {
                 let locked = option.kind == "nuclear" && nuclear_locked;
                 let treasury_blocked = player.treasury_b <= -30.0;
                 let enabled = !locked && !treasury_blocked;
-                let border = if option.kind == "nuclear" && nuclear_locked {
+                let is_placing = placement.pending_kind == Some(option.kind);
+                let border = if is_placing {
+                    crate::theme::ACCENT_BRASS
+                } else if option.kind == "nuclear" && nuclear_locked {
                     crate::theme::OPPOSITION_BORDER
                 } else {
                     crate::theme::ROW_DARK_BORDER
@@ -482,6 +496,7 @@ pub(crate) fn draw_tab_energy(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
                                     let reason = if locked || treasury_blocked {
                                         if locked {
                                             "Approva prima la legge sul nucleare (Piano Nucleare SMR)"
@@ -491,16 +506,31 @@ pub(crate) fn draw_tab_energy(
                                     } else {
                                         ""
                                     };
-                                    let button = theme::button_enabled(
+                                    let auto_btn = theme::button_enabled(
                                         ui,
-                                        "Costruisci",
+                                        "Auto",
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Small,
+                                        enabled,
+                                    )
+                                    .on_hover_text(if reason.is_empty() {
+                                        "Costruisci subito in un sito automatico su terraferma".to_string()
+                                    } else {
+                                        format!("Bloccato: {reason}")
+                                    });
+                                    if auto_btn.clicked() && enabled {
+                                        auto_build_kind = Some(option.kind);
+                                    }
+                                    let place_btn = theme::button_enabled(
+                                        ui,
+                                        "Posiziona",
                                         ButtonVariant::Primary,
                                         ButtonSize::Small,
                                         enabled,
                                     );
-                                    let button = if reason.is_empty() {
-                                        button.on_hover_text(format!(
-                                            "{} · {:.1} GW · costo {} · cantiere {}g\n{}",
+                                    let place_btn = if reason.is_empty() {
+                                        place_btn.on_hover_text(format!(
+                                            "Scegli il sito sulla mappa per {} · {:.1} GW · costo {} · cantiere {}g\n{}",
                                             option.name,
                                             option.capacity_gw,
                                             format_billions(option.cost_b),
@@ -508,13 +538,13 @@ pub(crate) fn draw_tab_energy(
                                             option.description
                                         ))
                                     } else {
-                                        button.on_hover_text(format!(
+                                        place_btn.on_hover_text(format!(
                                             "Bloccato: {reason}\n{}",
                                             option.description
                                         ))
                                     };
-                                    if button.clicked() && enabled {
-                                        build_kind = Some(option.kind);
+                                    if place_btn.clicked() && enabled {
+                                        start_placement = Some(option.kind);
                                     }
                                 },
                             );
@@ -577,7 +607,17 @@ pub(crate) fn draw_tab_energy(
                 ui.add_space(4.0);
             }
         });
-    if let Some(kind) = build_kind {
+    if let Some(kind) = start_placement {
+        sfx.play(SfxKind::UiClick);
+        placement.pending_kind = Some(kind);
+        overlay.drawer_open = false;
+        notice.message =
+            "Modalità posizionamento attiva: clicca sulla terraferma nazionale per costruire l'impianto."
+                .into();
+    }
+    if let Some(kind) = auto_build_kind {
+        sfx.play(SfxKind::UiClick);
+        placement.pending_kind = None;
         notice.message = run_plant(
             &world.0, &world.2, &world.4, &world.5, clock, economies, kind,
         );

@@ -1,20 +1,9 @@
 use super::*;
 
-/// Label mondo sul globo: painter puro (niente Area/widget), proiettate dal
-/// centroide di ogni nazione candidata. Candidati: top 40 per PIL + giocatore
-/// più selezionata/hoverata, deduplicati per iso. Culling emisfero
-/// dot(normalize(punto), normalize(cam_pos)) > 0.12 e margine viewport 40px;
-/// scartate anche le label sopra i rect della shell. Coordinate:
-/// `Camera::world_to_viewport` (Bevy 0.20, verificato via docs.rs/Context7)
-/// usa il rettangolo viewport con origine top-left (docs `Viewport`) e
-/// l'esempio ufficiale mappa x->left, y->top degli UI node: stesso sistema
-/// top-left/y-giù di egui, quindi conversione diretta a `egui::pos2`.
-/// Font scalato allo zoom (globo: in draw_globe_labels; piatta: sotto).
-/// Shared label candidates (globe + flat map): same set as before (top 40 by
-/// GDP + player + selected/hovered, deduplicated by iso) but returned in
-/// declutter priority order: player, selected, hovered first, then the top
-/// 40 by gdp_b desc. Greedy declutter walks this order, so priority labels
-/// always win their box over higher-GDP ones behind them.
+/// Shared label candidates (globe + flat map): priority labels (player,
+/// selected, hovered) first, then ALL remaining nations ordered by GDP desc so
+/// medium and smaller countries (e.g. Europe) also get cleanly labeled whenever
+/// screen space allows, rather than stopping at 40.
 pub(crate) fn label_candidates(
     economies: &Query<(&Nation, &mut NationEconomy)>,
     player: &str,
@@ -29,7 +18,7 @@ pub(crate) fn label_candidates(
 }
 
 /// Pure ordering behind `label_candidates`: player, selected and hovered
-/// first (priority labels), then the top 40 by GDP descending, deduplicated.
+/// first (priority labels), then remaining nations by GDP descending, deduplicated.
 pub(crate) fn label_candidate_order(
     mut ranked: Vec<(String, f64)>,
     player: &str,
@@ -50,14 +39,13 @@ pub(crate) fn label_candidate_order(
     if let Some(iso) = hovered {
         push(iso, &mut wanted);
     }
-    for (iso, _) in ranked.iter().take(40) {
+    for (iso, _) in &ranked {
         push(iso, &mut wanted);
     }
     wanted
 }
 
-/// True for labels that must stay readable at any zoom (player, selected,
-/// hovered), exempt from the close-zoom fade.
+/// True for labels with top priority in decluttering (player, selected, hovered).
 pub(crate) fn is_priority_label(
     iso: &str,
     player: &str,
@@ -67,7 +55,14 @@ pub(crate) fn is_priority_label(
     iso == player || selected == Some(iso) || hovered == Some(iso)
 }
 
-pub(crate) type LabelsByIso = std::collections::BTreeMap<String, (String, (f32, f32))>;
+pub(crate) struct CountryLabelAnchor {
+    pub(crate) name: String,
+    pub(crate) lat_lon: (f32, f32),
+    pub(crate) lon_span: f32,
+    pub(crate) lat_span: f32,
+}
+
+pub(crate) type LabelsByIso = std::collections::BTreeMap<String, CountryLabelAnchor>;
 
 pub(crate) fn labels_by_iso(centroids: &Query<(&Nation, &NationCentroid)>) -> LabelsByIso {
     centroids
@@ -75,33 +70,37 @@ pub(crate) fn labels_by_iso(centroids: &Query<(&Nation, &NationCentroid)>) -> La
         .map(|(nation, centroid)| {
             (
                 nation.iso_num.clone(),
-                (nation.name.clone(), centroid.lat_lon),
+                CountryLabelAnchor {
+                    name: nation.name.clone(),
+                    lat_lon: centroid.lat_lon,
+                    lon_span: centroid.lon_span,
+                    lat_span: centroid.lat_span,
+                },
             )
         })
         .collect()
 }
 
-/// Maximum number of accepted labels on the globe: tighter when zoomed out
-/// (whole world visible) and looser when zoomed into a continent.
+/// Maximum number of accepted labels on the globe: generous enough to label
+/// Europe & visible continents cleanly while scaling up when zoomed in.
 pub(crate) fn globe_label_budget(camera_distance: f32) -> usize {
     if camera_distance >= 5.5 {
-        18
+        30
     } else if camera_distance >= 4.0 {
-        24
+        48
     } else {
-        32
+        72
     }
 }
 
-/// Shared viewport/shell gating: 40px margin inside the viewport rect and the
-/// full estimated label box must stay on screen and clear of every shell rect
-/// (not just its centre), so long names never sit under HUD/panels/dock.
+/// Shared viewport/shell gating: margin inside the viewport rect and the full
+/// estimated label box must stay on screen and clear of every shell rect.
 pub(crate) fn label_box_visible(
     rect: &egui::Rect,
     block: &ShellPointerBlock,
     label_rect: &egui::Rect,
 ) -> bool {
-    let inner = rect.shrink(40.0);
+    let inner = rect.shrink(28.0);
     if !inner.contains(label_rect.center()) || !rect.contains_rect(*label_rect) {
         return false;
     }
@@ -124,36 +123,32 @@ pub(crate) fn label_box_visible(
     })
 }
 
-/// Estimated label box for decluttering: centred on the projected point,
-/// width ~0.62 * font_size * chars (average glyph advance estimate, no text
-/// layout pass), height = font_size.
-pub(crate) const NATION_LABEL_PADDING: f32 = 2.0;
+pub(crate) const NATION_LABEL_PADDING: f32 = 3.0;
+#[allow(dead_code)]
 pub(crate) const PROVINCE_LABEL_PADDING: f32 = 10.0;
-/// Flat-map ortho height below which admin-1 province labels are shown.
+pub(crate) const CITY_LABEL_PADDING: f32 = 5.0;
+/// Flat-map ortho height below which city (capoluoghi) labels are shown.
 pub(crate) const PROVINCE_ZOOM_GATE: f32 = 120.0;
-/// Only provinces with area (deg²) above this threshold are shown as major labels.
-pub(crate) const MAJOR_PROVINCE_AREA_THRESHOLD: f64 = 5000.0;
-/// Close-zoom fade of non-priority nation labels: full opacity at the
-/// regional gate, fading linearly down to `NATION_LABEL_MIN_FADE` at max
-/// zoom (height 40) so dense areas like Switzerland/Balkans do not become a
-/// wall of text. Priority labels (player/selected/hovered) stay opaque.
-pub(crate) const NATION_LABEL_FADE_START: f32 = 120.0;
-pub(crate) const NATION_LABEL_FADE_END: f32 = 40.0;
-pub(crate) const NATION_LABEL_MIN_FADE: f32 = 0.30;
+/// Globe camera distance below which city (capoluoghi) labels appear.
+pub(crate) const GLOBE_CITY_ZOOM_GATE: f32 = 4.25;
+
+/// Close-zoom fade of country labels: clear and opaque when zoomed out,
+/// smoothly turning more transparent as you zoom in so cities, borders, and
+/// power plants stay completely legible.
+pub(crate) const NATION_LABEL_FADE_START: f32 = 135.0;
+pub(crate) const NATION_LABEL_FADE_END: f32 = 32.0;
+pub(crate) const NATION_LABEL_MIN_FADE: f32 = 0.22;
+pub(crate) const NATION_LABEL_PRIORITY_MIN_FADE: f32 = 0.34;
 
 pub(crate) fn province_labels_allowed(ortho_height: f32) -> bool {
     ortho_height < PROVINCE_ZOOM_GATE
 }
 
-/// Close-zoom fade of admin-1 province labels (#54): full opacity at the
-/// regional gate, fading linearly to `PROVINCE_LABEL_MIN_FADE` at max zoom
-/// (height 40). Without it province labels (base alpha 168) would outshine
-/// the faded nation labels (min 0.30) and invert the label hierarchy exactly
-/// where provinces overlap most.
 pub(crate) const PROVINCE_LABEL_FADE_START: f32 = 120.0;
 pub(crate) const PROVINCE_LABEL_FADE_END: f32 = 40.0;
 pub(crate) const PROVINCE_LABEL_MIN_FADE: f32 = 0.45;
 
+#[allow(dead_code)]
 pub(crate) fn province_label_fade(ortho_height: f32) -> f32 {
     if !ortho_height.is_finite() || ortho_height >= PROVINCE_LABEL_FADE_START {
         return 1.0;
@@ -167,32 +162,90 @@ pub(crate) fn province_label_fade(ortho_height: f32) -> f32 {
 }
 
 pub(crate) fn province_label_font(nation_font_size: f32) -> f32 {
-    (nation_font_size * 0.8).max(7.0)
+    (nation_font_size * 0.8).clamp(7.0, 11.5)
 }
 
+/// Zoom-in transparency for flat-map nation labels: 1.0 when zoomed out
+/// (`ortho_height >= 135`), fading smoothly toward a transparent cartographic
+/// watermark when zoomed in close (`ortho_height -> 32`), restoring full
+/// clarity as soon as the player zooms out again.
 pub(crate) fn nation_label_fade(ortho_height: f32, priority: bool) -> f32 {
-    if priority || !ortho_height.is_finite() || ortho_height >= NATION_LABEL_FADE_START {
+    let min_fade = if priority {
+        NATION_LABEL_PRIORITY_MIN_FADE
+    } else {
+        NATION_LABEL_MIN_FADE
+    };
+    if !ortho_height.is_finite() || ortho_height >= NATION_LABEL_FADE_START {
         return 1.0;
     }
     if ortho_height <= NATION_LABEL_FADE_END {
-        return NATION_LABEL_MIN_FADE;
+        return min_fade;
     }
     let t = (NATION_LABEL_FADE_START - ortho_height)
         / (NATION_LABEL_FADE_START - NATION_LABEL_FADE_END);
-    (1.0 + (NATION_LABEL_MIN_FADE - 1.0) * t).clamp(NATION_LABEL_MIN_FADE, 1.0)
+    (1.0 + (min_fade - 1.0) * t).clamp(min_fade, 1.0)
 }
 
-/// Estimated label box for decluttering: centred on the projected point,
-/// width ~0.62 * font_size * chars (average glyph advance estimate, no text
-/// layout pass), height = font_size.
+/// Zoom-in transparency for 3D globe nation labels: full opacity when zoomed
+/// out (`dist >= 4.2`), smoothly fading to a light watermark when zoomed close
+/// (`dist <= 2.7`).
+pub(crate) fn globe_nation_label_fade(camera_distance: f32, priority: bool) -> f32 {
+    const FAR: f32 = 4.2;
+    const CLOSE: f32 = 2.7;
+    let min_fade = if priority { 0.42 } else { 0.28 };
+    if !camera_distance.is_finite() || camera_distance >= FAR {
+        return 1.0;
+    }
+    if camera_distance <= CLOSE {
+        return min_fade;
+    }
+    let t = (FAR - camera_distance) / (FAR - CLOSE);
+    (1.0 + (min_fade - 1.0) * t).clamp(min_fade, 1.0)
+}
+
+/// Compute `(font_size, extra_letter_spacing)` so a country label subtly spans
+/// along the country's projected screen extent without spilling wildly outside
+/// small nations.
+pub(crate) fn country_label_style(
+    name: &str,
+    base_font: f32,
+    projected_span_px: f32,
+) -> (f32, f32) {
+    let chars = name.chars().count().max(2) as f32;
+    let span = projected_span_px.max(12.0);
+    // Desired label width: ~62% of the country's projected span, clamped so
+    // tiny states stay readable and continents don't turn absurdly huge.
+    let target_w = (span * 0.62).clamp(chars * 5.2, chars * 16.0);
+    let fitted_font =
+        (target_w / (chars * 0.64)).clamp(base_font * 0.82, (base_font * 1.38).min(17.5));
+    let natural_w = chars * fitted_font * 0.60;
+    let extra = if target_w > natural_w && chars > 2.0 {
+        ((target_w - natural_w) / (chars - 1.0)).clamp(0.0, 5.5)
+    } else {
+        0.0
+    };
+    (fitted_font.clamp(8.5, 17.5), extra)
+}
+
+/// Estimated label box for decluttering, accounting for optional letter spacing.
+pub(crate) fn label_box_spaced(
+    pos: egui::Pos2,
+    name: &str,
+    font_size: f32,
+    extra_spacing: f32,
+) -> egui::Rect {
+    let chars = name.chars().count() as f32;
+    let width = 0.62 * font_size * chars + extra_spacing * (chars - 1.0).max(0.0);
+    egui::Rect::from_center_size(pos, egui::vec2(width, font_size + 2.0))
+}
+
+#[allow(dead_code)]
 pub(crate) fn label_box(pos: egui::Pos2, name: &str, font_size: f32) -> egui::Rect {
-    let width = 0.62 * font_size * name.chars().count() as f32;
-    egui::Rect::from_center_size(pos, egui::vec2(width, font_size))
+    label_box_spaced(pos, name, font_size, 0.0)
 }
 
 /// Greedy declutter: accept the label only if its estimated box, inflated
-/// by `padding`, intersects none of the already-accepted boxes. Provinces
-/// pass a larger padding than nations.
+/// by `padding`, intersects none of the already-accepted boxes.
 pub(crate) fn label_box_accepted(
     accepted: &mut Vec<egui::Rect>,
     label_rect: egui::Rect,
@@ -206,18 +259,7 @@ pub(crate) fn label_box_accepted(
     true
 }
 
-/// Flat-map font from the ortho height, reusing only the camera/transform
-/// already read for projection (no new system parameter): px-per-world-unit
-/// is measured as the viewport delta of a 1-unit vertical segment, so
-/// ortho_height ~= viewport_rect height / px_per_unit (FixedVertical mode:
-/// viewport_height is exactly the world height on screen).
-/// size = clamp(2640 / ortho_height, 8, 15): 2640 = 11px at the default
-/// MAP_HEIGHT 240 (camera.rs), so the default framing keeps font 11; cap 15
-/// is reached below height 176 (regional zoom), floor 8 above 330 (max 340).
-/// Any failed/degenerate projection falls back to the old fixed 11.
-/// (font_size, ortho_height): ortho_height is the visible world height,
-/// used as the zoom gate for regional labels (web HOI4 shows region names
-/// only when zoomed in).
+/// `(font_size, ortho_height)` measured from the orthographic map camera.
 pub(crate) fn map_label_metrics(
     camera: &Camera,
     cam_transform: &GlobalTransform,
@@ -234,12 +276,57 @@ pub(crate) fn map_label_metrics(
         return (11.0, f32::MAX);
     }
     let ortho_height = rect.height() / px_per_unit;
-    ((2640.0 / ortho_height).clamp(8.0, 15.0), ortho_height)
+    ((2200.0 / ortho_height).clamp(9.0, 14.5), ortho_height)
 }
 
-/// Shared nation label paint: dark halo + 1px shadow, then TEXT_PRIMARY,
-/// font scaled to the current zoom by the caller. `alpha` fades decluttered
-/// non-priority labels at close zoom; 1.0 is full opacity.
+/// Cartographic nation label with soft dark halo, optional letter spacing so
+/// the name spans nicely across the country, and zoom-dependent alpha.
+pub(crate) fn paint_nation_label_spaced(
+    painter: &egui::Painter,
+    name: &str,
+    pos: egui::Pos2,
+    font_size: f32,
+    extra_spacing: f32,
+    alpha: f32,
+) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.02 {
+        return;
+    }
+    let make_job = |color: egui::Color32| {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            name,
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(font_size),
+                color,
+                extra_letter_spacing: extra_spacing,
+                ..Default::default()
+            },
+        );
+        job
+    };
+    let shadow_color = egui::Color32::from_black_alpha((175.0 * alpha).round() as u8);
+    let shadow_galley = painter.layout_job(make_job(shadow_color));
+    let half = shadow_galley.size() * 0.5;
+    painter.galley(
+        pos - half + egui::vec2(1.0, 1.0),
+        shadow_galley,
+        shadow_color,
+    );
+
+    let halo_color = egui::Color32::from_black_alpha((110.0 * alpha).round() as u8);
+    let halo_galley = painter.layout_job(make_job(halo_color));
+    painter.galley(pos - half + egui::vec2(-0.8, -0.8), halo_galley, halo_color);
+
+    let [r, g, b, _] = crate::theme::TEXT_PRIMARY.to_array();
+    let fg = egui::Color32::from_rgba_unmultiplied(r, g, b, (245.0 * alpha).round() as u8);
+    let main_galley = painter.layout_job(make_job(fg));
+    painter.galley(pos - half, main_galley, fg);
+}
+
+#[allow(dead_code)]
 pub(crate) fn paint_nation_label(
     painter: &egui::Painter,
     name: &str,
@@ -247,61 +334,66 @@ pub(crate) fn paint_nation_label(
     font_size: f32,
     alpha: f32,
 ) {
-    let alpha = alpha.clamp(0.0, 1.0);
-    let font = egui::FontId::proportional(font_size);
-    let shadow = egui::Color32::from_black_alpha((155.0 * alpha).round() as u8);
-    painter.text(
-        pos + egui::vec2(1.0, 1.0),
-        egui::Align2::CENTER_CENTER,
-        name,
-        font.clone(),
-        shadow,
-    );
-    painter.text(
-        pos + egui::vec2(-1.0, -1.0),
-        egui::Align2::CENTER_CENTER,
-        name,
-        font.clone(),
-        egui::Color32::from_black_alpha((90.0 * alpha).round() as u8),
-    );
-    let [r, g, b, _] = crate::theme::TEXT_PRIMARY.to_array();
-    let color = egui::Color32::from_rgba_unmultiplied(r, g, b, (255.0 * alpha).round() as u8);
-    painter.text(pos, egui::Align2::CENTER_CENTER, name, font, color);
+    paint_nation_label_spaced(painter, name, pos, font_size, 0.0, alpha);
 }
 
-/// Province labels: smaller font, attenuated colour and softer shadow so the
-/// nation labels stay the visual hierarchy level above them. `alpha` is the
-/// progressive close-zoom fade from `province_label_fade`.
-pub(crate) fn paint_province_label(
+/// Crisp city (capoluogo) marker dot + label. Capitals receive a warm brass
+/// ringed dot; major regional cities receive a crisp cream dot with dark edge.
+pub(crate) fn paint_city_marker(
     painter: &egui::Painter,
-    name: &str,
+    city: &crate::cities::CityAnchor,
     pos: egui::Pos2,
     font_size: f32,
     alpha: f32,
 ) {
     let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.05 {
+        return;
+    }
+    let a_u8 = (255.0 * alpha).round() as u8;
+    if city.is_capital {
+        painter.circle_filled(
+            pos,
+            3.8,
+            egui::Color32::from_rgba_unmultiplied(16, 18, 22, (230.0 * alpha).round() as u8),
+        );
+        painter.circle_filled(
+            pos,
+            2.7,
+            egui::Color32::from_rgba_unmultiplied(232, 198, 122, a_u8),
+        );
+        painter.circle_filled(
+            pos,
+            1.1,
+            egui::Color32::from_rgba_unmultiplied(255, 248, 232, a_u8),
+        );
+    } else {
+        painter.circle_filled(
+            pos,
+            2.9,
+            egui::Color32::from_rgba_unmultiplied(16, 18, 22, (215.0 * alpha).round() as u8),
+        );
+        painter.circle_filled(
+            pos,
+            1.9,
+            egui::Color32::from_rgba_unmultiplied(232, 226, 214, a_u8),
+        );
+    }
+    let text_pos = pos + egui::vec2(6.0, 0.0);
     let font = egui::FontId::proportional(font_size);
     painter.text(
-        pos + egui::vec2(1.0, 1.0),
-        egui::Align2::CENTER_CENTER,
-        name,
+        text_pos + egui::vec2(1.0, 1.0),
+        egui::Align2::LEFT_CENTER,
+        &city.name,
         font.clone(),
-        egui::Color32::from_black_alpha((84.0 * alpha).round() as u8),
+        egui::Color32::from_black_alpha((165.0 * alpha).round() as u8),
     );
-    painter.text(
-        pos + egui::vec2(-1.0, -1.0),
-        egui::Align2::CENTER_CENTER,
-        name,
-        font.clone(),
-        egui::Color32::from_black_alpha((90.0 * alpha).round() as u8),
-    );
-    painter.text(
-        pos,
-        egui::Align2::CENTER_CENTER,
-        name,
-        font,
-        crate::theme::with_opacity(crate::theme::MAP_LABEL_PROVINCE, alpha),
-    );
+    let color = if city.is_capital {
+        egui::Color32::from_rgba_unmultiplied(245, 229, 186, a_u8)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(228, 226, 220, (232.0 * alpha).round() as u8)
+    };
+    painter.text(text_pos, egui::Align2::LEFT_CENTER, &city.name, font, color);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -314,6 +406,7 @@ pub(crate) fn draw_globe_labels(
     selected: Option<&str>,
     hovered: Option<&str>,
     block: &ShellPointerBlock,
+    cities: Option<&crate::cities::WorldCities>,
 ) {
     let Some((camera, cam_transform)) = cameras.iter().next() else {
         return;
@@ -323,19 +416,15 @@ pub(crate) fn draw_globe_labels(
         return;
     }
     let cam_dir = cam_pos.normalize();
-    // Globe font: size = clamp(66 / dist, 8, 15), dist = camera->origin.
-    // 66 anchors the old fixed 11px at dist 6.0 (world framing/start in
-    // camera.rs); cap 15 from dist <= 4.4 (focus/regional framing ~3.65),
-    // floor 8 would need dist > 8.25 (past the 7.0 max, kept as a guard).
     let camera_distance = cam_pos.length();
-    let font_size = (66.0 / camera_distance).clamp(8.0, 15.0);
+    let base_font = (58.0 / camera_distance).clamp(9.0, 13.5);
     let budget = globe_label_budget(camera_distance);
 
     let wanted = label_candidates(economies, player, selected, hovered);
     let by_iso = labels_by_iso(centroids);
     let rect = ctx.viewport_rect();
     let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
+        egui::Order::Middle,
         egui::Id::new("globe-labels"),
     ));
     let mut accepted: Vec<egui::Rect> = Vec::new();
@@ -344,38 +433,85 @@ pub(crate) fn draw_globe_labels(
         if drawn >= budget {
             break;
         }
-        let Some((name, (lat, lon))) = by_iso.get(iso) else {
+        let Some(anchor) = by_iso.get(iso) else {
             continue;
         };
-        let world = lat_lon_to_vec3(*lat, *lon, GLOBE_RADIUS + 0.02);
-        if world.normalize_or_zero().dot(cam_dir) <= 0.16 {
+        let (lat, lon) = anchor.lat_lon;
+        let world = lat_lon_to_vec3(lat, lon, GLOBE_RADIUS + 0.02);
+        if world.normalize_or_zero().dot(cam_dir) <= 0.22 {
             continue;
         }
         let Ok(viewport) = camera.world_to_viewport(cam_transform, world) else {
             continue;
         };
         let pos = egui::pos2(viewport.x, viewport.y);
-        let label_rect = label_box(pos, name, font_size);
+        // Estimate screen span along the country's longitude extent.
+        let half_lon = (anchor.lon_span * 0.45).clamp(0.5, 22.0);
+        let span_px = match (
+            camera.world_to_viewport(
+                cam_transform,
+                lat_lon_to_vec3(lat, lon - half_lon, GLOBE_RADIUS + 0.02),
+            ),
+            camera.world_to_viewport(
+                cam_transform,
+                lat_lon_to_vec3(lat, lon + half_lon, GLOBE_RADIUS + 0.02),
+            ),
+        ) {
+            (Ok(a), Ok(b)) => (b - a).length(),
+            _ => base_font * anchor.name.chars().count() as f32 * 0.7,
+        };
+        let (font_size, spacing) = country_label_style(&anchor.name, base_font, span_px);
+        let label_rect = label_box_spaced(pos, &anchor.name, font_size, spacing);
         if !label_box_visible(&rect, block, &label_rect) {
             continue;
         }
         if !label_box_accepted(&mut accepted, label_rect, NATION_LABEL_PADDING) {
             continue;
         }
-        paint_nation_label(&painter, name, pos, font_size, 1.0);
+        let fade = globe_nation_label_fade(
+            camera_distance,
+            is_priority_label(iso, player, selected, hovered),
+        );
+        paint_nation_label_spaced(&painter, &anchor.name, pos, font_size, spacing, fade);
         drawn += 1;
+    }
+
+    // Major cities (capoluoghi, <= 5 per nation) appear smoothly when zoomed in on the globe.
+    if camera_distance >= GLOBE_CITY_ZOOM_GATE {
+        return;
+    }
+    let Some(world_cities) = cities else {
+        return;
+    };
+    let city_alpha = ((GLOBE_CITY_ZOOM_GATE - camera_distance) / 0.8).clamp(0.25, 0.95);
+    let city_font = province_label_font(base_font);
+    let mut city_accepted: Vec<egui::Rect> = Vec::new();
+    for city in &world_cities.cities {
+        let world = lat_lon_to_vec3(city.lat, city.lon, GLOBE_RADIUS + 0.025);
+        if world.normalize_or_zero().dot(cam_dir) <= 0.30 {
+            continue;
+        }
+        let Ok(viewport) = camera.world_to_viewport(cam_transform, world) else {
+            continue;
+        };
+        let pos = egui::pos2(viewport.x, viewport.y);
+        let width = 8.0 + 0.60 * city_font * city.name.chars().count() as f32;
+        let city_rect = egui::Rect::from_min_size(
+            egui::pos2(pos.x - 4.0, pos.y - city_font * 0.55),
+            egui::vec2(width, city_font * 1.15),
+        );
+        if !label_box_visible(&rect, block, &city_rect) {
+            continue;
+        }
+        if !label_box_accepted(&mut city_accepted, city_rect, CITY_LABEL_PADDING) {
+            continue;
+        }
+        paint_city_marker(&painter, city, pos, city_font, city_alpha);
     }
 }
 
-/// Flat-map labels: same candidates/gating/style as the globe, no hemisphere
-/// culling. World point through the Miller projection of map.rs
-/// (`flat_project`: x=lon, y=miller(lat)), nations at z=0, borders at
-/// z=0.005 (sea -0.02, graticule -0.01), so z=0.01 sits just above the
-/// countries. Centroids come from the existing `NationCentroid` components
-/// (globe entities carry them; map entities do not, and visibility does not
-/// remove components). Same top-left `world_to_viewport` -> egui conversion
-/// as globe. When zoomed in (ortho height < 120 world units), admin-1
-/// region labels from `ProvinceLabels` are drawn too (web HOI4 parity).
+/// Flat-map country labels (spanning along country width and fading smoothly
+/// on close zoom) plus up to 5 major cities (capoluoghi) per nation when zoomed in.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_map_labels(
     ctx: &egui::Context,
@@ -386,7 +522,7 @@ pub(crate) fn draw_map_labels(
     selected: Option<&str>,
     hovered: Option<&str>,
     block: &ShellPointerBlock,
-    provinces: Option<&crate::map::ProvinceLabels>,
+    cities: Option<&crate::cities::WorldCities>,
 ) {
     const MAP_LABEL_Z: f32 = 0.01;
 
@@ -397,22 +533,30 @@ pub(crate) fn draw_map_labels(
     let by_iso = labels_by_iso(centroids);
     let rect = ctx.viewport_rect();
     let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
+        egui::Order::Middle,
         egui::Id::new("map-labels"),
     ));
-    let (font_size, ortho_height) = map_label_metrics(camera, cam_transform, &rect);
+    let (base_font, ortho_height) = map_label_metrics(camera, cam_transform, &rect);
+    let px_per_deg = if ortho_height > 0.0 && ortho_height.is_finite() {
+        rect.height() / ortho_height
+    } else {
+        4.0
+    };
     let mut accepted: Vec<egui::Rect> = Vec::new();
     for iso in &wanted {
-        let Some((name, (lat, lon))) = by_iso.get(iso) else {
+        let Some(anchor) = by_iso.get(iso) else {
             continue;
         };
-        let projected = crate::map::flat_project(*lon as f64, *lat as f64);
+        let (lat, lon) = anchor.lat_lon;
+        let projected = crate::map::flat_project(lon as f64, lat as f64);
         let world = Vec3::new(projected.x, projected.y, MAP_LABEL_Z);
         let Ok(viewport) = camera.world_to_viewport(cam_transform, world) else {
             continue;
         };
         let pos = egui::pos2(viewport.x, viewport.y);
-        let label_rect = label_box(pos, name, font_size);
+        let span_px = anchor.lon_span.max(anchor.lat_span * 0.7) * px_per_deg;
+        let (font_size, spacing) = country_label_style(&anchor.name, base_font, span_px);
+        let label_rect = label_box_spaced(pos, &anchor.name, font_size, spacing);
         if !label_box_visible(&rect, block, &label_rect) {
             continue;
         }
@@ -423,54 +567,63 @@ pub(crate) fn draw_map_labels(
             ortho_height,
             is_priority_label(iso, player, selected, hovered),
         );
-        paint_nation_label(&painter, name, pos, font_size, fade);
+        paint_nation_label_spaced(&painter, &anchor.name, pos, font_size, spacing, fade);
     }
 
-    // Regional labels (admin-1), gated to regional zoom like the web map:
-    // smaller font, attenuated colour and wider anti-collision padding;
-    // never over accepted nation boxes nor outside viewport/shell.
+    // Major cities (capoluoghi, strictly <= 5 per nation), visible when zoomed in.
     if !province_labels_allowed(ortho_height) {
         return;
     }
-    let Some(provinces) = provinces else {
+    let Some(world_cities) = cities else {
         return;
     };
-    let region_font = province_label_font(font_size);
-    let region_fade = province_label_fade(ortho_height);
-    for (name, lat, lon, area) in &provinces.anchors {
-        // Show only major provinces (above area threshold) to avoid crowding.
-        if area < &MAJOR_PROVINCE_AREA_THRESHOLD {
-            continue;
-        }
-        let projected = crate::map::flat_project(*lon as f64, *lat as f64);
+    let city_font = province_label_font(base_font);
+    let city_alpha = ((PROVINCE_ZOOM_GATE - ortho_height) / 30.0).clamp(0.35, 0.96);
+    let mut city_accepted: Vec<egui::Rect> = Vec::new();
+    for city in &world_cities.cities {
+        let projected = crate::map::flat_project(city.lon as f64, city.lat as f64);
         let world = Vec3::new(projected.x, projected.y, MAP_LABEL_Z);
         let Ok(viewport) = camera.world_to_viewport(cam_transform, world) else {
             continue;
         };
         let pos = egui::pos2(viewport.x, viewport.y);
-        let raw = label_box(pos, name, region_font);
-        let padded = raw.expand(PROVINCE_LABEL_PADDING);
-        if !label_box_visible(&rect, block, &padded) {
+        let width = 8.0 + 0.60 * city_font * city.name.chars().count() as f32;
+        let city_rect = egui::Rect::from_min_size(
+            egui::pos2(pos.x - 4.0, pos.y - city_font * 0.55),
+            egui::vec2(width, city_font * 1.15),
+        );
+        if !label_box_visible(&rect, block, &city_rect) {
             continue;
         }
-        if !label_box_accepted(&mut accepted, raw, PROVINCE_LABEL_PADDING) {
+        if !label_box_accepted(&mut city_accepted, city_rect, CITY_LABEL_PADDING) {
             continue;
         }
-        paint_province_label(&painter, name, pos, region_font, region_fade);
+        paint_city_marker(&painter, city, pos, city_font, city_alpha);
     }
 }
 
-/// Admin-1 hover outline on the flat map (web `WorldMapHOI4.tsx:2303-2327`):
-/// dark outer stroke + brass stroke at zoom >= 2.2, visibility ramping in
-/// from 0.65; concave fill is omitted (egui has no concave polygon fill).
+/// Admin-1 hover outline on the flat map: rendered strictly edge-by-edge via
+/// `clipped_segment_pieces` + `painter.line_segment` (NEVER `Shape::closed_line`),
+/// eliminating the 180° hairpin miter spike bug (e.g. Southern Ireland / Munster)
+/// and antimeridian streaks, and looking up the exact hovered province index so
+/// duplicate province names never highlight another continent.
 pub(crate) fn draw_province_highlight(
     ctx: &egui::Context,
     camera: &Camera,
     cam_transform: &GlobalTransform,
+    hovered_province_index: Option<usize>,
     hovered_province: Option<&str>,
     index: Option<&crate::map::ProvinceIndex>,
 ) {
-    let (Some(name), Some(index)) = (hovered_province, index) else {
+    let Some(index) = index else {
+        return;
+    };
+    let province = hovered_province_index
+        .and_then(|idx| index.provinces.get(idx))
+        .or_else(|| {
+            hovered_province.and_then(|name| index.provinces.iter().find(|p| p.name == name))
+        });
+    let Some(province) = province else {
         return;
     };
     let rect = ctx.viewport_rect();
@@ -478,42 +631,49 @@ pub(crate) fn draw_province_highlight(
     if !crate::picking::province_highlight_allowed(ortho_height, true, true, false) {
         return;
     }
-    let Some(province) = index
-        .provinces
-        .iter()
-        .find(|province| province.name == name)
-    else {
-        return;
-    };
     let (y_min, y_max) = crate::map::flat_y_range();
     let zoom = (y_max - y_min) / ortho_height.max(1.0);
-    let vis = (0.65 + ((zoom - 2.2) / 0.8) * 0.35).clamp(0.25, 1.0);
-    let dark = egui::Color32::from_rgba_unmultiplied(20, 24, 30, (216.0 * vis) as u8);
-    let gold = egui::Color32::from_rgba_unmultiplied(232, 206, 146, (242.0 * vis) as u8);
+    let vis = (0.55 + ((zoom - 2.2) / 0.8) * 0.35).clamp(0.25, 0.90);
+    let dark = egui::Color32::from_rgba_unmultiplied(20, 24, 30, (165.0 * vis) as u8);
+    let accent = egui::Color32::from_rgba_unmultiplied(236, 224, 194, (205.0 * vis) as u8);
     let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
+        egui::Order::Middle,
         egui::Id::new("province-highlight"),
     ));
+    let dark_stroke = egui::Stroke::new(2.0, dark);
+    let accent_stroke = egui::Stroke::new(1.0, accent);
+    let expanded_rect = rect.expand(64.0);
     for ring in &province.rings {
-        let mut points = Vec::with_capacity(ring.len());
-        for &(lon, lat) in ring {
-            let projected = crate::map::flat_project(lon, lat);
-            let Ok(viewport) =
-                camera.world_to_viewport(cam_transform, Vec3::new(projected.x, projected.y, 0.006))
-            else {
+        for pair in ring.windows(2) {
+            if pair[0] == pair[1] {
                 continue;
-            };
-            points.push(egui::pos2(viewport.x, viewport.y));
-        }
-        if points.len() >= 3 {
-            painter.add(egui::Shape::closed_line(
-                points.clone(),
-                egui::Stroke::new(2.4, dark),
-            ));
-            painter.add(egui::Shape::closed_line(
-                points,
-                egui::Stroke::new(1.35, gold),
-            ));
+            }
+            for (pa, pb) in crate::map::clipped_segment_pieces(pair[0], pair[1]) {
+                if (pb - pa).length_squared() < 1e-8 {
+                    continue;
+                }
+                let (Ok(va), Ok(vb)) = (
+                    camera.world_to_viewport(cam_transform, Vec3::new(pa.x, pa.y, 0.006)),
+                    camera.world_to_viewport(cam_transform, Vec3::new(pb.x, pb.y, 0.006)),
+                ) else {
+                    continue;
+                };
+                let p0 = egui::pos2(va.x, va.y);
+                let p1 = egui::pos2(vb.x, vb.y);
+                if !p0.x.is_finite()
+                    || !p0.y.is_finite()
+                    || !p1.x.is_finite()
+                    || !p1.y.is_finite()
+                    || (p1 - p0).length_sq() < 0.25
+                {
+                    continue;
+                }
+                if !expanded_rect.contains(p0) && !expanded_rect.contains(p1) {
+                    continue;
+                }
+                painter.line_segment([p0, p1], dark_stroke);
+                painter.line_segment([p0, p1], accent_stroke);
+            }
         }
     }
 }

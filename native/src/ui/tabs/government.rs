@@ -534,12 +534,16 @@ pub(crate) fn draw_segment_button(ui: &mut egui::Ui, label: &str, active: bool) 
             egui::Stroke::new(1.0, crate::theme::BORDER_STRONG),
         )
     } else {
-        let response = ui.add(egui::Button::new(
-            egui::RichText::new(label).size(11.0).color(crate::theme::TEXT_SECONDARY)
-        )
+        let response = ui.add(
+            egui::Button::new(
+                egui::RichText::new(label)
+                    .size(11.0)
+                    .color(crate::theme::TEXT_SECONDARY),
+            )
             .fill(crate::theme::BUTTON_BG)
             .stroke(egui::Stroke::new(1.0, crate::theme::BUTTON_HOVER_BORDER))
-            .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_SM)));
+            .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_SM)),
+        );
         if response.hovered() {
             (
                 crate::theme::BUTTON_BG_HOVER,
@@ -1964,7 +1968,10 @@ pub(crate) fn draw_tab_government(
         let screen = ctx.viewport_rect();
         let width = 520.0_f32.min(screen.width() - 32.0).max(320.0);
         let scroll_h = (screen.height() - 240.0).max(160.0);
-        let _ = backdrop(&ctx, "appoint-backdrop", 176);
+        let backdrop_resp = backdrop(&ctx, "appoint-backdrop", 176);
+        if backdrop_resp.clicked() {
+            close_modal = true;
+        }
         egui::Window::new(format!("Nomina Ministeriale · {}", ministry.label()))
             .id(egui::Id::new("appoint-ministry-modal"))
             .title_bar(false)
@@ -1974,28 +1981,29 @@ pub(crate) fn draw_tab_government(
             .resizable(false)
             .movable(false)
             .frame(modal_frame(
-                egui::Color32::from_rgba_unmultiplied(20, 25, 31, 250),
-                egui::Color32::from_rgba_unmultiplied(200, 174, 116, 128),
+                egui::Color32::from_rgba_unmultiplied(18, 23, 29, 250),
+                egui::Color32::from_rgba_unmultiplied(200, 174, 116, 122),
             ))
             .min_width(width)
             .max_width(width)
             .show(&ctx, |ui| {
                 ui.set_width(width);
-                egui::Frame::new()
+                let bg_idx = ui.painter().add(egui::Shape::Noop);
+                let header = egui::Frame::new()
                     .inner_margin(egui::Margin {
-                        left: 18,
-                        right: 12,
-                        top: 12,
-                        bottom: 10,
+                        left: 20,
+                        right: 16,
+                        top: 15,
+                        bottom: 13,
                     })
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 9.0;
+                            ui.spacing_mut().item_spacing.x = 10.0;
                             let (icon_box, _) = ui
-                                .allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
+                                .allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
                             ui.painter().rect(
                                 icon_box,
-                                egui::CornerRadius::same(7),
+                                egui::CornerRadius::same(6),
                                 crate::theme::BRASS_SOFT,
                                 egui::Stroke::new(1.0, crate::theme::BORDER_STRONG),
                                 egui::StrokeKind::Inside,
@@ -2020,7 +2028,7 @@ pub(crate) fn draw_tab_government(
                                 );
                                 ui.label(
                                     egui::RichText::new(ministry.label())
-                                        .size(15.0)
+                                        .size(16.0)
                                         .strong()
                                         .color(crate::theme::TEXT_PRIMARY),
                                 );
@@ -2032,7 +2040,7 @@ pub(crate) fn draw_tab_government(
                                         ui,
                                         Icon::Close,
                                         ButtonVariant::Ghost,
-                                        ButtonSize::Small,
+                                        ButtonSize::Medium,
                                         Some("Chiudi (Esc)"),
                                     )
                                     .clicked()
@@ -2043,7 +2051,26 @@ pub(crate) fn draw_tab_government(
                             );
                         });
                     });
-                ui.separator();
+                let header_rect = header.response.rect;
+                ui.painter().set(
+                    bg_idx,
+                    theme::vertical_gradient_shape(
+                        header_rect,
+                        egui::CornerRadius {
+                            nw: 8,
+                            ne: 8,
+                            sw: 0,
+                            se: 0,
+                        },
+                        egui::Color32::from_rgba_unmultiplied(200, 174, 116, 28),
+                        egui::Color32::from_rgba_unmultiplied(18, 23, 29, 26),
+                    ),
+                );
+                ui.painter().hline(
+                    header_rect.x_range(),
+                    header_rect.bottom() - 0.5,
+                    egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE),
+                );
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(18, 12))
                     .show(ui, |ui| {
@@ -2200,17 +2227,20 @@ pub(crate) fn draw_tab_government(
                                 });
                             });
                     });
-                ui.separator();
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(18, 10))
+                let footer_idx = ui.painter().add(egui::Shape::Noop);
+                let footer = egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(20, 12))
                     .show(ui, |ui| {
-                        ui.set_width(width - 36.0);
+                        ui.set_width(width - 40.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::button(
+                            if theme::button_sized_surface(
                                 ui,
                                 "Chiudi",
-                                ButtonVariant::Secondary,
-                                ButtonSize::Small,
+                                ButtonVariant::Primary,
+                                ButtonSize::Medium,
+                                egui::vec2(96.0, 32.0),
+                                ButtonSurface::Standard,
+                                true,
                             )
                             .clicked()
                             {
@@ -2218,6 +2248,25 @@ pub(crate) fn draw_tab_government(
                             }
                         });
                     });
+                let footer_rect = footer.response.rect;
+                ui.painter().set(
+                    footer_idx,
+                    egui::Shape::rect_filled(
+                        footer_rect,
+                        egui::CornerRadius {
+                            nw: 0,
+                            ne: 0,
+                            sw: 8,
+                            se: 8,
+                        },
+                        egui::Color32::from_rgba_unmultiplied(13, 17, 22, 240),
+                    ),
+                );
+                ui.painter().hline(
+                    footer_rect.x_range(),
+                    footer_rect.top() + 0.5,
+                    egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE),
+                );
             });
         if close_modal {
             gov_ui.replace_ministry = None;
@@ -2251,7 +2300,10 @@ pub(crate) fn draw_tab_government(
             let screen = ctx.viewport_rect();
             let width = 600.0_f32.min(screen.width() - 32.0).max(320.0);
             let scroll_h = (screen.height() - 200.0).max(160.0);
-            let _ = backdrop(&ctx, "dossier-backdrop", 176);
+            let backdrop_resp = backdrop(&ctx, "dossier-backdrop", 176);
+            if backdrop_resp.clicked() {
+                close_dossier = true;
+            }
             egui::Window::new("Dossier Istituzionale")
                 .id(egui::Id::new("dossier-modal"))
                 .title_bar(false)
@@ -2261,30 +2313,31 @@ pub(crate) fn draw_tab_government(
                 .resizable(false)
                 .movable(false)
                 .frame(modal_frame(
-                    egui::Color32::from_rgba_unmultiplied(20, 25, 31, 250),
-                    egui::Color32::from_rgba_unmultiplied(200, 174, 116, 128),
+                    egui::Color32::from_rgba_unmultiplied(18, 23, 29, 250),
+                    egui::Color32::from_rgba_unmultiplied(200, 174, 116, 122),
                 ))
                 .min_width(width)
                 .max_width(width)
                 .show(&ctx, |ui| {
                     ui.set_width(width);
-                    egui::Frame::new()
+                    let bg_idx = ui.painter().add(egui::Shape::Noop);
+                    let header = egui::Frame::new()
                         .inner_margin(egui::Margin {
-                            left: 18,
-                            right: 12,
-                            top: 12,
-                            bottom: 10,
+                            left: 20,
+                            right: 16,
+                            top: 15,
+                            bottom: 13,
                         })
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 9.0;
+                                ui.spacing_mut().item_spacing.x = 10.0;
                                 let (icon_box, _) = ui.allocate_exact_size(
-                                    egui::vec2(32.0, 32.0),
+                                    egui::vec2(34.0, 34.0),
                                     egui::Sense::hover(),
                                 );
                                 ui.painter().rect(
                                     icon_box,
-                                    egui::CornerRadius::same(7),
+                                    egui::CornerRadius::same(6),
                                     crate::theme::BRASS_SOFT,
                                     egui::Stroke::new(1.0, crate::theme::BORDER_STRONG),
                                     egui::StrokeKind::Inside,
@@ -2309,7 +2362,7 @@ pub(crate) fn draw_tab_government(
                                     );
                                     ui.label(
                                         egui::RichText::new(person.full_name())
-                                            .size(15.0)
+                                            .size(16.0)
                                             .strong()
                                             .color(crate::theme::TEXT_PRIMARY),
                                     );
@@ -2321,7 +2374,7 @@ pub(crate) fn draw_tab_government(
                                             ui,
                                             Icon::Close,
                                             ButtonVariant::Ghost,
-                                            ButtonSize::Small,
+                                            ButtonSize::Medium,
                                             Some("Chiudi (Esc)"),
                                         )
                                         .clicked()
@@ -2332,7 +2385,26 @@ pub(crate) fn draw_tab_government(
                                 );
                             });
                         });
-                    ui.separator();
+                    let header_rect = header.response.rect;
+                    ui.painter().set(
+                        bg_idx,
+                        theme::vertical_gradient_shape(
+                            header_rect,
+                            egui::CornerRadius {
+                                nw: 8,
+                                ne: 8,
+                                sw: 0,
+                                se: 0,
+                            },
+                            egui::Color32::from_rgba_unmultiplied(200, 174, 116, 28),
+                            egui::Color32::from_rgba_unmultiplied(18, 23, 29, 26),
+                        ),
+                    );
+                    ui.painter().hline(
+                        header_rect.x_range(),
+                        header_rect.bottom() - 0.5,
+                        egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE),
+                    );
                     egui::Frame::new()
                         .inner_margin(egui::Margin::symmetric(18, 12))
                         .show(ui, |ui| {
@@ -2622,19 +2694,22 @@ pub(crate) fn draw_tab_government(
                     });
                             });
                     });
-                    ui.separator();
-                    egui::Frame::new()
-                        .inner_margin(egui::Margin::symmetric(18, 10))
+                    let footer_idx = ui.painter().add(egui::Shape::Noop);
+                    let footer = egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(20, 12))
                         .show(ui, |ui| {
-                            ui.set_width(width - 36.0);
+                            ui.set_width(width - 40.0);
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if theme::button(
+                                    if theme::button_sized_surface(
                                         ui,
                                         "Chiudi Dossier",
-                                        ButtonVariant::Secondary,
-                                        ButtonSize::Small,
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Medium,
+                                        egui::vec2(124.0, 32.0),
+                                        ButtonSurface::Standard,
+                                        true,
                                     )
                                     .clicked()
                                     {
@@ -2643,6 +2718,25 @@ pub(crate) fn draw_tab_government(
                                 },
                             );
                         });
+                    let footer_rect = footer.response.rect;
+                    ui.painter().set(
+                        footer_idx,
+                        egui::Shape::rect_filled(
+                            footer_rect,
+                            egui::CornerRadius {
+                                nw: 0,
+                                ne: 0,
+                                sw: 8,
+                                se: 8,
+                            },
+                            egui::Color32::from_rgba_unmultiplied(13, 17, 22, 240),
+                        ),
+                    );
+                    ui.painter().hline(
+                        footer_rect.x_range(),
+                        footer_rect.top() + 0.5,
+                        egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE),
+                    );
                 });
             if let Some(ministry) = open_replace {
                 gov_ui.candidate_search.clear();

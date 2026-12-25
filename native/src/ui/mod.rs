@@ -473,6 +473,7 @@ impl Plugin for NationUiPlugin {
             .init_resource::<WorldUiState>()
             .init_resource::<PoliticsUiState>()
             .init_resource::<EconomyUiState>()
+            .init_resource::<PlantPlacementState>()
             .init_resource::<UiOverlayState>()
             .add_systems(Startup, refresh_saves_on_startup)
             .add_systems(Update, tick_ui_timers)
@@ -538,6 +539,7 @@ fn handle_shortcuts(
     mut focus: ResMut<NationFocus>,
     mut overlay: ResMut<UiOverlayState>,
     mut gov_ui: ResMut<GovernmentUiState>,
+    mut placement: ResMut<PlantPlacementState>,
     mut settings: ResMut<GameSettings>,
     events: Res<EventState>,
     mandate: Res<MandateState>,
@@ -561,6 +563,11 @@ fn handle_shortcuts(
     }
 
     if keys.just_pressed(KeyCode::Escape) {
+        if placement.pending_kind.is_some() {
+            sfx.play(SfxKind::UiClick);
+            placement.pending_kind = None;
+            return;
+        }
         match esc_modal_target(&overlay, &gov_ui) {
             EscModalTarget::Negotiator => {
                 sfx.play(SfxKind::UiClick);
@@ -708,6 +715,7 @@ mod hud;
 mod inspector;
 mod labels;
 mod map_controls;
+mod plants;
 mod rail;
 mod session;
 mod shell;
@@ -728,6 +736,7 @@ pub(crate) use hud::*;
 pub(crate) use inspector::*;
 pub(crate) use labels::*;
 pub(crate) use map_controls::*;
+pub(crate) use plants::*;
 pub(crate) use rail::*;
 pub(crate) use session::*;
 pub(crate) use shell::*;

@@ -362,6 +362,8 @@ pub(crate) fn draw_tab_world(
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    crate::flags::draw_flag(ui, &iso, 14.0);
                     let rel_width = ui
                         .painter()
                         .layout_no_wrap(

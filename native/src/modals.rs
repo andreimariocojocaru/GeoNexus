@@ -53,6 +53,9 @@ pub enum SaveOutcome {
     Save(String),
     Load(String),
     Delete(String),
+    Export(String),
+    Import(String),
+    DeleteCorrupted(String),
     ReturnToMenu,
 }
 
@@ -314,6 +317,8 @@ pub fn draw_pause_modal(
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                crate::flags::draw_flag(ui, &info.nation_iso, 16.0);
                                 ui.label(
                                     egui::RichText::new(&info.nation_name)
                                         .size(13.0)
@@ -1613,10 +1618,13 @@ pub fn draw_save_load_modal(
     let mut outcome = SaveOutcome::None;
     // Backdrop does not close Save/Load (web parity).
     let _ = backdrop(ctx, "saveload-backdrop", 176);
-    let width = 520.0_f32.min(ctx.viewport_rect().width() - 32.0).max(320.0);
+    let width = 560.0_f32.min(ctx.viewport_rect().width() - 32.0).max(320.0);
     let UiOverlayState {
         save_slot_name,
         save_slots,
+        invalid_save_slots,
+        backup_files,
+        import_backup_input,
         save_notice,
         save_notice_is_error,
         save_delete_confirm,
@@ -1722,7 +1730,7 @@ pub fn draw_save_load_modal(
                     ui.add_space(7.0);
                     egui::ScrollArea::vertical()
                         .id_salt("saveload-list")
-                        .max_height(280.0)
+                        .max_height(260.0)
                         .show(ui, |ui| {
                             if save_slots.is_empty() {
                                 ui.vertical_centered(|ui| {
@@ -1757,16 +1765,25 @@ pub fn draw_save_load_modal(
                                     }
                                     .into(),
                                 );
+                                if !slot.saved_at.is_empty() {
+                                    meta_parts.push(format!(
+                                        "Salvato {}",
+                                        crate::save::format_saved_timestamp(&slot.saved_at)
+                                    ));
+                                }
                                 let meta_line = meta_parts.join(" · ");
                                 egui::Frame::new()
                                     .fill(SAVE_SLOT_BG)
                                     .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
                                     .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                                    .inner_margin(egui::Margin::symmetric(13, 11))
+                                    .inner_margin(egui::Margin::symmetric(12, 10))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            ui.spacing_mut().item_spacing.x = 7.0;
+                                            if let Some(iso) = slot.meta.nation_iso.as_deref() {
+                                                crate::flags::draw_flag(ui, iso, 16.0);
+                                            }
                                             ui.vertical(|ui| {
                                                 ui.label(
                                                     egui::RichText::new(format!(
@@ -1779,7 +1796,7 @@ pub fn draw_save_load_modal(
                                                 );
                                                 ui.label(
                                                     egui::RichText::new(meta_line)
-                                                        .size(11.0)
+                                                        .size(10.5)
                                                         .color(Color32::from_rgb(148, 163, 184)),
                                                 );
                                             });
@@ -1821,21 +1838,42 @@ pub fn draw_save_load_modal(
                                                         {
                                                             *save_delete_confirm = None;
                                                         }
-                                                    } else if theme::button_with_icon_colored(
-                                                        ui,
-                                                        "",
-                                                        Icon::Trash,
-                                                        ButtonVariant::Ghost,
-                                                        ButtonSize::Small,
-                                                        ButtonSurface::Standard,
-                                                        theme::BUTTON_DANGER_TEXT,
-                                                        theme::BUTTON_DANGER_TEXT,
-                                                    )
-                                                    .on_hover_text("Elimina")
-                                                    .clicked()
-                                                    {
-                                                        *save_delete_confirm =
-                                                            Some(slot.slot.clone());
+                                                    } else {
+                                                        if theme::button_with_icon_colored(
+                                                            ui,
+                                                            "",
+                                                            Icon::Trash,
+                                                            ButtonVariant::Ghost,
+                                                            ButtonSize::Small,
+                                                            ButtonSurface::Standard,
+                                                            theme::BUTTON_DANGER_TEXT,
+                                                            theme::BUTTON_DANGER_TEXT,
+                                                        )
+                                                        .on_hover_text("Elimina slot")
+                                                        .clicked()
+                                                        {
+                                                            *save_delete_confirm =
+                                                                Some(slot.slot.clone());
+                                                        }
+                                                        if theme::button_sized_surface(
+                                                            ui,
+                                                            "Backup",
+                                                            ButtonVariant::Secondary,
+                                                            ButtonSize::Small,
+                                                            egui::vec2(62.0, 28.0),
+                                                            ButtonSurface::Standard,
+                                                            true,
+                                                        )
+                                                        .on_hover_text(
+                                                            "Esporta copia JSON di backup in saves/backups/",
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            *save_delete_confirm = None;
+                                                            outcome = SaveOutcome::Export(
+                                                                slot.slot.clone(),
+                                                            );
+                                                        }
                                                     }
                                                     if theme::button_with_icon_sized(
                                                         ui,
@@ -1843,7 +1881,7 @@ pub fn draw_save_load_modal(
                                                         Icon::FolderOpen,
                                                         ButtonVariant::Primary,
                                                         ButtonSize::Small,
-                                                        egui::vec2(78.0, 28.0),
+                                                        egui::vec2(76.0, 28.0),
                                                         ButtonSurface::Standard,
                                                         true,
                                                     )
@@ -1857,9 +1895,133 @@ pub fn draw_save_load_modal(
                                             );
                                         });
                                     });
-                                ui.add_space(7.0);
+                                ui.add_space(6.0);
+                            }
+
+                            // Corrupted / incompatible save file diagnostics (#61)
+                            if !invalid_save_slots.is_empty() {
+                                ui.add_space(6.0);
+                                egui::Frame::new()
+                                    .fill(Color32::from_rgba_unmultiplied(194, 93, 93, 28))
+                                    .stroke(Stroke::new(
+                                        1.0,
+                                        Color32::from_rgba_unmultiplied(194, 93, 93, 125),
+                                    ))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "File danneggiati o incompatibili ({})",
+                                                invalid_save_slots.len()
+                                            ))
+                                            .size(11.0)
+                                            .strong()
+                                            .color(Color32::from_rgb(251, 113, 133)),
+                                        );
+                                        for diag in invalid_save_slots.iter() {
+                                            ui.horizontal(|ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(&diag.file_name)
+                                                            .size(11.0)
+                                                            .strong()
+                                                            .color(theme::TEXT_PRIMARY),
+                                                    );
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(&diag.error)
+                                                                .size(10.0)
+                                                                .color(theme::TEXT_SECONDARY),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if theme::button(
+                                                            ui,
+                                                            "Rimuovi",
+                                                            ButtonVariant::Danger,
+                                                            ButtonSize::Small,
+                                                        )
+                                                        .on_hover_text(
+                                                            "Elimina questo file danneggiato",
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            outcome = SaveOutcome::DeleteCorrupted(
+                                                                diag.file_name.clone(),
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        }
+                                    });
                             }
                         });
+                    // Backup import bar (#61)
+                    ui.add_space(10.0);
+                    ui.label(letter_spaced(
+                        &format!("IMPORTA BACKUP JSON ({} in backups/)", backup_files.len()),
+                        10.5,
+                        Color32::from_rgb(148, 163, 184),
+                        0.2,
+                    ));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let import_btn_w = 104.0;
+                        let input_w = (ui.available_width() - import_btn_w - 6.0).max(80.0);
+                        theme::text_input(
+                            ui,
+                            "import-backup-path",
+                            import_backup_input,
+                            "Nome file in saves/backups/ o percorso .json...",
+                            input_w,
+                            30.0,
+                            None,
+                        );
+                        let can_import = !import_backup_input.trim().is_empty();
+                        if theme::button_sized_surface(
+                            ui,
+                            "Importa",
+                            ButtonVariant::Secondary,
+                            ButtonSize::Small,
+                            egui::vec2(import_btn_w, 30.0),
+                            ButtonSurface::Standard,
+                            can_import,
+                        )
+                        .clicked()
+                            && can_import
+                        {
+                            outcome = SaveOutcome::Import(import_backup_input.trim().to_string());
+                        }
+                    });
+                    if !backup_files.is_empty() {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+                            for file in backup_files.iter().take(4) {
+                                if theme::button(
+                                    ui,
+                                    file,
+                                    ButtonVariant::Ghost,
+                                    ButtonSize::Small,
+                                )
+                                .on_hover_text("Clicca per importare questo backup negli slot")
+                                .clicked()
+                                {
+                                    outcome = SaveOutcome::Import(file.clone());
+                                }
+                            }
+                        });
+                    }
                     if !save_notice.is_empty() {
                         ui.add_space(8.0);
                         ui.label(

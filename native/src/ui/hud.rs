@@ -37,11 +37,14 @@ pub(crate) fn draw_hud_nation_chip(
     let title_color = crate::theme::TEXT_PRIMARY;
     let name = truncate_galley(ui, &economy.name, 13.5, title_color, 150.0);
     let role_galley = truncate_galley(ui, &role, 9.5, role_color, 150.0);
-    let pad_x = 10.0;
+    let pad_x = 9.0;
     let pad_y = 4.0;
+    let flag_h = 20.0;
+    let flag_w = flag_h * 1.5;
+    let flag_gap = 8.0;
     let content_w = name.size().x.max(role_galley.size().x);
-    let width = content_w + pad_x * 2.0;
-    let height = name.size().y + 1.0 + role_galley.size().y + pad_y * 2.0;
+    let width = flag_w + flag_gap + content_w + pad_x * 2.0;
+    let height = (name.size().y + 1.0 + role_galley.size().y).max(flag_h) + pad_y * 2.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
     let hovered = response.hovered() || response.has_focus();
     let (fill, border) = if hovered {
@@ -57,16 +60,19 @@ pub(crate) fn draw_hud_nation_chip(
         egui::Stroke::new(1.0, border),
         egui::StrokeKind::Inside,
     );
+    let flag_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + pad_x, rect.center().y - flag_h * 0.5),
+        egui::vec2(flag_w, flag_h),
+    );
+    crate::flags::paint_flag(painter, flag_rect, &economy.iso_num);
+    let text_x = flag_rect.right() + flag_gap;
     painter.galley(
-        egui::pos2(rect.left() + pad_x, rect.top() + pad_y),
+        egui::pos2(text_x, rect.top() + pad_y),
         name.clone(),
         title_color,
     );
     painter.galley(
-        egui::pos2(
-            rect.left() + pad_x,
-            rect.top() + pad_y + 1.0 + name.size().y,
-        ),
+        egui::pos2(text_x, rect.top() + pad_y + 1.0 + name.size().y),
         role_galley,
         role_color,
     );

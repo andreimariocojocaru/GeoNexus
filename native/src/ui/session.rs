@@ -187,6 +187,59 @@ pub(crate) fn process_save_outcome(
             }
             overlay.refresh_saves();
         }
+        SaveOutcome::Export(slot) => {
+            match crate::save::export_save_backup(&save_dir(), &crate::save::backup_dir(), &slot) {
+                Ok(path) => {
+                    let message = format!("Backup esportato: {}", path.display());
+                    overlay.save_notice = message.clone();
+                    overlay.save_notice_is_error = false;
+                    notice.message = message;
+                }
+                Err(err) => {
+                    let message = format!("Errore export backup \"{slot}\": {err}");
+                    overlay.save_notice = message.clone();
+                    overlay.save_notice_is_error = true;
+                    notice.message = message;
+                }
+            }
+            overlay.refresh_saves();
+        }
+        SaveOutcome::Import(source) => {
+            match crate::save::import_save_backup(&source, &crate::save::backup_dir(), &save_dir())
+            {
+                Ok(meta) => {
+                    let message = format!("Backup importato nello slot \"{}\".", meta.slot);
+                    overlay.save_notice = message.clone();
+                    overlay.save_notice_is_error = false;
+                    overlay.import_backup_input.clear();
+                    notice.message = message;
+                }
+                Err(err) => {
+                    let message = format!("Errore import backup: {err}");
+                    overlay.save_notice = message.clone();
+                    overlay.save_notice_is_error = true;
+                    notice.message = message;
+                }
+            }
+            overlay.refresh_saves();
+        }
+        SaveOutcome::DeleteCorrupted(file_name) => {
+            match crate::save::delete_corrupted_file(&save_dir(), &file_name) {
+                Ok(()) => {
+                    let message = format!("File danneggiato \"{file_name}\" rimosso.");
+                    overlay.save_notice = message.clone();
+                    overlay.save_notice_is_error = false;
+                    notice.message = message;
+                }
+                Err(err) => {
+                    let message = format!("Impossibile rimuovere \"{file_name}\": {err}");
+                    overlay.save_notice = message.clone();
+                    overlay.save_notice_is_error = true;
+                    notice.message = message;
+                }
+            }
+            overlay.refresh_saves();
+        }
         SaveOutcome::ReturnToMenu => {
             return_to_main_menu(
                 overlay,

@@ -30,6 +30,53 @@ pub(crate) fn draw_inspector_intel(
     let (capital, treasury) = player_nation(economies)
         .map(|player| (player.political_capital, player.treasury_b))
         .unwrap_or((0.0, -30.0));
+    let summary = agency.target_summary(&target);
+    egui::Frame::new()
+        .fill(crate::theme::BG_CARD)
+        .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE))
+        .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_SM))
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Inf. {:.0}% · Dossier {:.0}% · Cop. {:.0}%",
+                        summary.infiltration_pct.round(),
+                        summary.dossier_pct.round(),
+                        summary.cover_pct.round()
+                    ))
+                    .size(10.5)
+                    .strong()
+                    .color(crate::theme::TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let status = if summary.compromised {
+                        ("Compromessa", crate::theme::TEXT_DANGER)
+                    } else if summary.has_network {
+                        ("Rete attiva", crate::theme::TEXT_OK)
+                    } else {
+                        ("Nessuna cellula", crate::theme::TEXT_MUTED)
+                    };
+                    ui.label(
+                        egui::RichText::new(status.0)
+                            .size(9.5)
+                            .strong()
+                            .color(status.1),
+                    );
+                });
+            });
+            if !summary.has_network && summary.dossier_pct <= 0.0 {
+                ui.label(
+                    egui::RichText::new(
+                        "Nessun dato intelligence raccolto: avvia Infiltrazione o assegna un agente.",
+                    )
+                    .size(9.5)
+                    .color(crate::theme::TEXT_MUTED),
+                );
+            }
+        });
+    ui.add_space(4.0);
     ui.label(
         egui::RichText::new(format!(
             "Operazioni coperte contro {} · {:.0} IP disponibili",

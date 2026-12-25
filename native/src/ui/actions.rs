@@ -270,17 +270,36 @@ pub(crate) fn run_plant(
     economies: &mut Query<(&Nation, &mut NationEconomy)>,
     kind: &str,
 ) -> String {
+    run_plant_at(
+        market, wars, diplomacy, campaign, clock, economies, kind, None, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_plant_at(
+    market: &GlobalMarket,
+    wars: &ActiveWars,
+    diplomacy: &DiplomacyState,
+    campaign: &CampaignState,
+    clock: &GameClock,
+    economies: &mut Query<(&Nation, &mut NationEconomy)>,
+    kind: &str,
+    lat: Option<f32>,
+    lon: Option<f32>,
+) -> String {
     let mut nations: Vec<NationEconomy> = economies
         .iter()
         .map(|(_, economy)| economy.clone())
         .collect();
-    let message = match crate::economy::build_player_plant(
+    let message = match crate::economy::build_player_plant_at(
         &mut nations,
         market,
         wars,
         diplomacy,
         clock.day,
         kind,
+        lat,
+        lon,
         campaign.player_government,
     ) {
         Ok(message) | Err(message) => message,

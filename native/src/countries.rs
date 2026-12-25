@@ -16,10 +16,9 @@ use crate::picking::{nation_look, NationFocus};
 
 const COUNTRY_RADIUS: f32 = GLOBE_RADIUS + 0.009;
 pub(crate) const BORDER_RADIUS: f32 = GLOBE_RADIUS + 0.013;
-/// Half-width of the globe border ribbon. Full width 0.009 world units on
-/// R=2.0 is ~0.26° of arc (~1-2px at typical globe sizes), clearly visible
-/// where a 1px LineList was lost under Fxaa, without swallowing small states.
-const BORDER_HALF_WIDTH: f32 = 0.0045;
+/// Half-width of the globe border ribbon: sleek and well-defined (full width
+/// 0.0044 on R=2.0), crisp under FXAA without swallowing small states.
+const BORDER_HALF_WIDTH: f32 = 0.0022;
 
 #[derive(Component)]
 pub struct GlobeSurface;
@@ -42,11 +41,211 @@ pub struct Nation {
     pub name: String,
 }
 
-/// (lat, lon) centroid of the nation's largest exterior ring; globe labels
-/// only. Kept separate from `Nation` so other spawn sites stay untouched.
+/// (lat, lon) centroid plus visual mainland span (lon_span, lat_span in degrees)
+/// of the nation's largest exterior ring; used for country labels spanning
+/// cleanly along the territory.
 #[derive(Component)]
 pub struct NationCentroid {
     pub lat_lon: (f32, f32),
+    pub lon_span: f32,
+    pub lat_span: f32,
+}
+
+/// Spatial index of country land polygons (exterior rings + holes) used to
+/// guarantee power plants spawn strictly on land and to validate interactive
+/// map/globe plant placement clicks (#69).
+#[derive(Resource, Default, Clone)]
+pub struct CountryLandIndex {
+    countries: BTreeMap<String, Vec<LandPolygon>>,
+}
+
+#[derive(Clone)]
+struct LandPolygon {
+    bbox: [f64; 4],
+    exterior: Vec<(f64, f64)>,
+    holes: Vec<Vec<(f64, f64)>>,
+    area: f64,
+}
+
+fn ring_area_abs(ring: &[(f64, f64)]) -> f64 {
+    let mut area2 = 0.0;
+    for w in ring.windows(2) {
+        area2 += w[0].0 * w[1].1 - w[1].0 * w[0].1;
+    }
+    area2.abs() * 0.5
+}
+
+fn point_in_ring_2d(x: f64, y: f64, ring: &[(f64, f64)]) -> bool {
+    let mut inside = false;
+    let n = ring.len();
+    for i in 0..n {
+        let (x1, y1) = ring[i];
+        let (x2, y2) = ring[(i + n - 1) % n];
+        if (y1 > y) != (y2 > y) && x < (x2 - x1) * (y - y1) / (y2 - y1 + 1e-12) + x1 {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+impl CountryLandIndex {
+    pub(crate) fn from_shapes(shapes: &[CountryShape]) -> Self {
+        let mut countries: BTreeMap<String, Vec<LandPolygon>> = BTreeMap::new();
+        for shape in shapes {
+            let mut polys = Vec::new();
+            for poly in &shape.polygons {
+                let ext: Vec<(f64, f64)> = poly.exterior().0.iter().map(|c| (c.x, c.y)).collect();
+                if ext.len() < 3 {
+                    continue;
+                }
+                let mut bbox = [
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                ];
+                for &(lon, lat) in &ext {
+                    bbox[0] = bbox[0].min(lon);
+                    bbox[1] = bbox[1].min(lat);
+                    bbox[2] = bbox[2].max(lon);
+                    bbox[3] = bbox[3].max(lat);
+                }
+                let holes: Vec<Vec<(f64, f64)>> = poly
+                    .interiors()
+                    .iter()
+                    .map(|ring| ring.0.iter().map(|c| (c.x, c.y)).collect())
+                    .filter(|r: &Vec<(f64, f64)>| r.len() >= 3)
+                    .collect();
+                let area = ring_area_abs(&ext);
+                polys.push(LandPolygon {
+                    bbox,
+                    exterior: ext,
+                    holes,
+                    area,
+                });
+            }
+            polys.sort_by(|a, b| b.area.total_cmp(&a.area));
+            countries.insert(shape.iso_num.clone(), polys);
+        }
+        Self { countries }
+    }
+
+    /// True if `(lon, lat)` falls strictly inside the land territory (exterior
+    /// minus holes) of `iso_num`. Handles ±360° unwrapped antimeridian polygons.
+    pub fn contains_point(&self, iso_num: &str, lon: f64, lat: f64) -> bool {
+        if !lon.is_finite() || !lat.is_finite() {
+            return false;
+        }
+        let Some(polys) = self.countries.get(iso_num) else {
+            return false;
+        };
+        let norm = (lon + 180.0).rem_euclid(360.0) - 180.0;
+        for poly in polys {
+            if lat < poly.bbox[1] || lat > poly.bbox[3] {
+                continue;
+            }
+            for shift in [0.0, 360.0, -360.0] {
+                let x = norm + shift;
+                if x < poly.bbox[0] || x > poly.bbox[2] {
+                    continue;
+                }
+                if point_in_ring_2d(x, lat, &poly.exterior)
+                    && !poly.holes.iter().any(|hole| point_in_ring_2d(x, lat, hole))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Deterministically pick up to `count` well-spaced interior land points
+    /// strictly inside `iso_num`'s polygons — never in water and never in an
+    /// artificial ring around the capital (#69).
+    pub fn sample_land_sites(
+        &self,
+        iso_num: &str,
+        fallback_lat: f32,
+        fallback_lon: f32,
+        count: usize,
+    ) -> Vec<(f32, f32)> {
+        if count == 0 {
+            return Vec::new();
+        }
+        let Some(polys) = self.countries.get(iso_num) else {
+            return vec![(fallback_lat, fallback_lon); count];
+        };
+        // Collect candidate interior points from the top polygons (mainland +
+        // major islands like Sicily/Sardinia or Hokkaido/Kyushu) on a dense
+        // deterministic grid weighted by polygon area.
+        let mut candidates: Vec<(f32, f32)> = Vec::new();
+        for poly in polys.iter().take(4) {
+            let w = (poly.bbox[2] - poly.bbox[0]).max(0.05);
+            let h = (poly.bbox[3] - poly.bbox[1]).max(0.05);
+            let steps_x = ((w * 2.5).ceil() as usize).clamp(6, 26);
+            let steps_y = ((h * 2.5).ceil() as usize).clamp(6, 26);
+            for iy in 0..steps_y {
+                let lat = poly.bbox[1] + h * (iy as f64 + 0.5) / steps_y as f64;
+                for ix in 0..steps_x {
+                    let lon = poly.bbox[0] + w * (ix as f64 + 0.5) / steps_x as f64;
+                    if point_in_ring_2d(lon, lat, &poly.exterior)
+                        && !poly
+                            .holes
+                            .iter()
+                            .any(|hole| point_in_ring_2d(lon, lat, hole))
+                    {
+                        let wrapped = ((lon + 180.0).rem_euclid(360.0) - 180.0) as f32;
+                        candidates.push((lat as f32, wrapped));
+                    }
+                }
+            }
+        }
+        if candidates.is_empty() {
+            // Fallback to a point guaranteed on the main polygon centroid/vertex.
+            if let Some(poly) = polys.first() {
+                if let Some(&(lon, lat)) = poly.exterior.first() {
+                    let wrapped = ((lon + 180.0).rem_euclid(360.0) - 180.0) as f32;
+                    return vec![(lat as f32, wrapped); count];
+                }
+            }
+            return vec![(fallback_lat, fallback_lon); count];
+        }
+        // Greedy farthest-point sampling starting near the capital so plants
+        // spread evenly across real land territory (north-south-islands).
+        let mut chosen: Vec<(f32, f32)> = Vec::with_capacity(count);
+        let first_idx = candidates
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                let da = (a.0 - fallback_lat).hypot(a.1 - fallback_lon);
+                let db = (b.0 - fallback_lat).hypot(b.1 - fallback_lon);
+                da.total_cmp(&db)
+            })
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+        chosen.push(candidates[first_idx]);
+        while chosen.len() < count {
+            let best = candidates
+                .iter()
+                .max_by(|a, b| {
+                    let min_dist = |pt: &(f32, f32)| {
+                        chosen
+                            .iter()
+                            .map(|c| {
+                                let dlat = pt.0 - c.0;
+                                let dlon = (pt.1 - c.1) * pt.0.to_radians().cos().abs().max(0.25);
+                                dlat.hypot(dlon)
+                            })
+                            .fold(f32::INFINITY, f32::min)
+                    };
+                    min_dist(a).total_cmp(&min_dist(b))
+                })
+                .copied()
+                .unwrap_or(chosen[0]);
+            chosen.push(best);
+        }
+        chosen
+    }
 }
 
 #[derive(Component)]
@@ -78,35 +277,35 @@ fn srgb(rgb: [u8; 3]) -> Color {
     )
 }
 
-/// Soglie e colori reali delle fasce tematiche: unica fonte per
-/// `paint_color` e per la legenda del dock (`game::MapMode::legend_model`).
+/// Soglie e colori reali delle fasce tematiche (palette calda e ad alta
+/// leggibilità): unica fonte per `paint_color` e per la legenda del dock.
 pub(crate) const GDP_PER_CAPITA_THRESHOLDS: [f64; 2] = [10.0, 30.0];
 pub(crate) const GDP_PER_CAPITA_COLORS: [[u8; 3]; 3] = [
-    [0x8a, 0x4a, 0x3a], // <10k #8a4a3a
-    [0xb0, 0x8d, 0x4f], // 10-30k #b08d4f
-    [0x4f, 0x7d, 0x8a], // >=30k #4f7d8a
+    [0xb8, 0x5c, 0x42], // <10k terracotta calda #b85c42
+    [0xd9, 0xa8, 0x4e], // 10-30k ambra dorata #d9a84e
+    [0x4f, 0x99, 0x7a], // >=30k verde smeraldo caldo #4f997a
 ];
 pub(crate) const ENERGY_THRESHOLDS: [f64; 2] = [0.97, 1.0];
 pub(crate) const ENERGY_COLORS: [[u8; 3]; 3] = [
-    [0x9c, 0x3d, 0x34], // <0.97 #9c3d34
-    [0xc1, 0x9a, 0x3f], // 0.97-1.0 #c19a3f
-    [0x4f, 0x7d, 0x5a], // >=1.0 #4f7d5a
+    [0xc0, 0x4b, 0x3e], // <0.97 rosso caldo #c04b3e
+    [0xdc, 0xaa, 0x46], // 0.97-1.0 ambra #dcaa46
+    [0x5c, 0x9b, 0x62], // >=1.0 verde vivo #5c9b62
 ];
 pub(crate) const DEBT_THRESHOLDS: [f64; 2] = [60.0, 100.0];
 pub(crate) const DEBT_COLORS: [[u8; 3]; 3] = [
-    [0x4f, 0x7d, 0x8a], // <60 #4f7d8a
-    [0xc1, 0x9a, 0x3f], // 60-100 #c19a3f
-    [0x9c, 0x3d, 0x34], // >100 #9c3d34
+    [0x56, 0x96, 0x7c], // <60 verde-acqua caldo #56967c
+    [0xdc, 0xaa, 0x46], // 60-100 ambra #dcaa46
+    [0xc0, 0x4b, 0x3e], // >100 cremisi caldo #c04b3e
 ];
 pub(crate) const DROUGHT_THRESHOLDS: [f64; 2] = [0.2, 0.5];
 pub(crate) const DROUGHT_COLORS: [[u8; 3]; 3] = [
-    [0x4f, 0x7d, 0x5a], // <0.2 #4f7d5a
-    [0xc1, 0x9a, 0x3f], // 0.2-0.5 #c19a3f
-    [0x9c, 0x3d, 0x34], // >0.5 #9c3d34
+    [0x5c, 0x9b, 0x62], // <0.2 verde #5c9b62
+    [0xdc, 0xaa, 0x46], // 0.2-0.5 ambra #dcaa46
+    [0xc0, 0x4b, 0x3e], // >0.5 rosso siccità #c04b3e
 ];
-pub(crate) const BLOC_WESTERN_COLOR: [u8; 3] = [0x3a, 0x6e, 0xa5];
-pub(crate) const BLOC_EASTERN_COLOR: [u8; 3] = [0xa5, 0x3a, 0x3a];
-pub(crate) const BLOC_NONALIGNED_COLOR: [u8; 3] = [0x8a, 0x8f, 0x98];
+pub(crate) const BLOC_WESTERN_COLOR: [u8; 3] = [0x4c, 0x82, 0xb8];
+pub(crate) const BLOC_EASTERN_COLOR: [u8; 3] = [0xc4, 0x4d, 0x45];
+pub(crate) const BLOC_NONALIGNED_COLOR: [u8; 3] = [0xb3, 0xa2, 0x82];
 
 /// Fascia 0 (< soglia bassa), 1 (tra le soglie), 2 (oltre la soglia alta).
 /// `upper_inclusive` replica i confini chiusi di debito e siccita' (<= soglia).
@@ -243,15 +442,15 @@ fn paint_color_with_context(
 }
 
 /// Default/political alpha values: opaque on the globe; on the flat HOI4 map
-/// the political wash is translucent so the terrain texture breathes through
-/// (web alphas: 0.46 in political mode, 0.6 in the other modes).
+/// the political wash lets terrain relief breathe through while keeping warm
+/// political and thematic colors vivid and immediately legible.
 pub(crate) fn paint_alpha(mode: MapMode, is_map: bool) -> f32 {
     if !is_map {
         1.0
     } else if mode == MapMode::Politica {
-        0.46
+        0.58
     } else {
-        0.6
+        0.68
     }
 }
 
@@ -423,6 +622,7 @@ fn spawn_countries(
         error!("Failed to load world countries: {err}");
         Vec::new()
     });
+    commands.insert_resource(CountryLandIndex::from_shapes(&countries));
     let border_segments = border_segments(&countries);
 
     for country in countries {
@@ -435,13 +635,18 @@ fn spawn_countries(
         };
         let base = nation_color(&country.iso_num);
         let centroid = country.centroid();
+        let (lon_span, lat_span) = largest_exterior_span(&country.polygons);
         commands.spawn((
             Name::new(country.name.clone()),
             Nation {
                 iso_num: country.iso_num.clone(),
                 name: country.name,
             },
-            NationCentroid { lat_lon: centroid },
+            NationCentroid {
+                lat_lon: centroid,
+                lon_span,
+                lat_span,
+            },
             NationPaint { base },
             GlobeSurface,
             Mesh3d(meshes.add(mesh)),
@@ -470,8 +675,8 @@ fn spawn_countries(
                 BORDER_HALF_WIDTH,
             ))),
             MeshMaterial3d(materials.add(StandardMaterial {
-                // #13171d at 0.78 alpha, same unlit/Blend pattern as the graticule.
-                base_color: Color::srgba(19.0 / 255.0, 23.0 / 255.0, 29.0 / 255.0, 0.78),
+                // Warm dark charcoal-bronze borders, crisp and unobtrusive.
+                base_color: Color::srgba(24.0 / 255.0, 22.0 / 255.0, 20.0 / 255.0, 0.72),
                 metallic: 0.0,
                 unlit: true,
                 alpha_mode: AlphaMode::Blend,
@@ -659,6 +864,44 @@ fn largest_exterior_centroid(polygons: &[Polygon<f64>]) -> (f32, f32) {
             .and_then(|polygon| polygon.exterior().0.first())
             .map_or((0.0, 0.0), |c| (c.y as f32, normalize_lon(c.x) as f32)),
     }
+}
+
+/// `(lon_span, lat_span)` in degrees of the nation's largest exterior polygon,
+/// used to scale and space country labels gracefully along the country extent.
+fn largest_exterior_span(polygons: &[Polygon<f64>]) -> (f32, f32) {
+    let mut best: Option<(f64, (f32, f32))> = None;
+    for polygon in polygons {
+        let ring = &polygon.exterior().0;
+        if ring.len() < 3 {
+            continue;
+        }
+        let mut min_lon = f64::INFINITY;
+        let mut max_lon = f64::NEG_INFINITY;
+        let mut min_lat = f64::INFINITY;
+        let mut max_lat = f64::NEG_INFINITY;
+        let mut prev_lon = ring[0].x;
+        let mut area2 = 0.0;
+        let mut prev_pt = (ring[0].x, ring[0].y);
+        for point in ring {
+            let lon = unwrap_lon(prev_lon, point.x);
+            prev_lon = lon;
+            min_lon = min_lon.min(lon);
+            max_lon = max_lon.max(lon);
+            min_lat = min_lat.min(point.y);
+            max_lat = max_lat.max(point.y);
+            area2 += prev_pt.0 * point.y - lon * prev_pt.1;
+            prev_pt = (lon, point.y);
+        }
+        let area = area2.abs();
+        let span = (
+            (max_lon - min_lon).max(0.5) as f32,
+            (max_lat - min_lat).max(0.5) as f32,
+        );
+        if best.is_none_or(|(best_area, _)| area > best_area) {
+            best = Some((area, span));
+        }
+    }
+    best.map(|(_, span)| span).unwrap_or((3.0, 2.0))
 }
 
 fn unwrap_lon(prev: f64, lon: f64) -> f64 {
@@ -965,147 +1208,148 @@ fn faces_outward(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> bool {
 }
 
 pub(crate) fn nation_color(iso_num: &str) -> Color {
-    // Faithful port of src/data/hoi4Palette.ts HOI4_COUNTRY_COLORS / HOI4_MINOR_PALETTE.
+    // Warm, rich cartographic palette with clear regional contrast between
+    // neighboring nations (upgraded from muted cold tones for legibility).
     const EXPLICIT: &[(&str, (u8, u8, u8))] = &[
-        ("380", (85, 112, 78)),   // #55704e
-        ("276", (88, 95, 102)),   // #585f66
-        ("250", (73, 99, 128)),   // #496380
-        ("826", (140, 83, 88)),   // #8c5358
-        ("724", (150, 124, 75)),  // #967c4b
-        ("620", (75, 104, 82)),   // #4b6852
-        ("528", (149, 109, 73)),  // #956d49
-        ("056", (142, 130, 90)),  // #8e825a
-        ("442", (106, 124, 130)), // #6a7c82
-        ("756", (133, 78, 75)),   // #854e4b
-        ("040", (142, 133, 122)), // #8e857a
-        ("203", (82, 112, 120)),  // #527078
-        ("703", (105, 124, 132)), // #697c84
-        ("616", (138, 93, 103)),  // #8a5d67
-        ("348", (126, 99, 72)),   // #7e6348
-        ("642", (142, 129, 74)),  // #8e814a
-        ("100", (93, 112, 82)),   // #5d7052
-        ("300", (90, 118, 140)),  // #5a768c
-        ("372", (85, 117, 85)),   // #557555
-        ("191", (103, 116, 130)), // #677482
-        ("705", (93, 118, 116)),  // #5d7674
-        ("688", (109, 98, 114)),  // #6d6272
-        ("070", (119, 113, 95)),  // #77715f
-        ("008", (125, 79, 80)),   // #7d4f50
-        ("807", (133, 119, 92)),  // #85775c
-        ("499", (100, 110, 94)),  // #646e5e
-        ("498", (124, 120, 88)),  // #7c7858
-        ("196", (138, 122, 92)),  // #8a7a5c
-        ("752", (74, 100, 125)),  // #4a647d
-        ("578", (122, 82, 89)),   // #7a5259
-        ("246", (130, 140, 146)), // #828c92
-        ("208", (128, 87, 81)),   // #805751
-        ("352", (107, 126, 138)), // #6b7e8a
-        ("233", (92, 114, 128)),  // #5c7280
-        ("428", (122, 84, 88)),   // #7a5458
-        ("440", (125, 115, 79)),  // #7d734f
-        ("643", (124, 67, 63)),   // #7c433f
-        ("804", (142, 128, 76)),  // #8e804c
-        ("112", (100, 114, 86)),  // #647256
-        ("268", (126, 90, 86)),   // #7e5a56
-        ("051", (130, 106, 82)),  // #826a52
-        ("031", (82, 111, 115)),  // #526f73
-        ("398", (115, 125, 107)), // #737d6b
-        ("860", (98, 118, 112)),  // #627670
-        ("795", (127, 120, 92)),  // #7f785c
-        ("417", (132, 107, 87)),  // #846b57
-        ("762", (118, 103, 90)),  // #76675a
-        ("792", (144, 125, 103)), // #907d67
-        ("364", (93, 110, 90)),   // #5d6e5a
-        ("368", (130, 115, 89)),  // #827359
-        ("760", (123, 101, 87)),  // #7b6557
-        ("682", (82, 108, 83)),   // #526c53
-        ("784", (100, 117, 108)), // #64756c
-        ("634", (122, 88, 94)),   // #7a585e
-        ("414", (110, 123, 122)), // #6e7b7a
-        ("512", (132, 104, 88)),  // #846858
-        ("887", (123, 99, 80)),   // #7b6350
-        ("400", (134, 120, 99)),  // #867863
-        ("376", (86, 112, 135)),  // #567087
-        ("422", (125, 98, 90)),   // #7d625a
-        ("818", (143, 127, 92)),  // #8f7f5c
-        ("434", (107, 117, 92)),  // #6b755c
-        ("788", (130, 93, 83)),   // #825d53
-        ("012", (98, 115, 92)),   // #62735c
-        ("504", (133, 90, 78)),   // #855a4e
-        ("729", (127, 110, 89)),  // #7f6e59
-        ("710", (85, 110, 87)),   // #556e57
-        ("566", (79, 108, 83)),   // #4f6c53
-        ("231", (110, 114, 80)),  // #6e7250
-        ("404", (124, 95, 83)),   // #7c5f53
-        ("834", (90, 115, 104)),  // #5a7368
-        ("180", (107, 117, 86)),  // #6b7556
-        ("024", (126, 90, 80)),   // #7e5a50
-        ("508", (105, 114, 90)),  // #69725a
-        ("288", (135, 120, 80)),  // #877850
-        ("384", (135, 109, 79)),  // #876d4f
-        ("686", (101, 117, 89)),  // #657559
-        ("450", (125, 101, 88)),  // #7d6558
-        ("516", (133, 119, 97)),  // #857761
-        ("072", (98, 117, 126)),  // #62757e
-        ("716", (119, 108, 82)),  // #776c52
-        ("894", (95, 115, 89)),   // #5f7359
-        ("706", (91, 114, 125)),  // #5b727d
-        ("466", (132, 120, 90)),  // #84785a
-        ("562", (137, 115, 88)),  // #897358
-        ("148", (121, 111, 91)),  // #796f5b
-        ("120", (92, 112, 86)),   // #5c7056
-        ("840", (71, 99, 127)),   // #47637f
-        ("124", (133, 88, 83)),   // #855853
-        ("484", (83, 110, 83)),   // #536e53
-        ("076", (74, 107, 75)),   // #4a6b4b
-        ("032", (90, 118, 138)),  // #5a768a
-        ("152", (125, 86, 82)),   // #7d5652
-        ("170", (140, 126, 78)),  // #8c7e4e
-        ("604", (134, 106, 85)),  // #866a55
-        ("862", (108, 106, 80)),  // #6c6a50
-        ("218", (127, 120, 84)),  // #7f7854
-        ("068", (108, 115, 86)),  // #6c7356
-        ("600", (98, 113, 122)),  // #62717a
-        ("858", (104, 126, 138)), // #687e8a
-        ("192", (91, 115, 124)),  // #5b737c
-        ("304", (124, 135, 141)), // #7c878d
-        ("156", (148, 124, 75)),  // #947c4b
-        ("356", (140, 107, 82)),  // #8c6b52
-        ("392", (149, 123, 119)), // #957b77
-        ("410", (84, 111, 133)),  // #546f85
-        ("408", (120, 75, 75)),   // #784b4b
-        ("158", (92, 116, 133)),  // #5c7485
-        ("586", (81, 109, 86)),   // #516d56
-        ("050", (88, 116, 98)),   // #587462
-        ("004", (123, 108, 90)),  // #7b6c5a
-        ("360", (127, 91, 82)),   // #7f5b52
-        ("704", (124, 92, 78)),   // #7c5c4e
-        ("764", (100, 110, 124)), // #646e7c
-        ("458", (120, 113, 84)),  // #787154
-        ("608", (119, 109, 91)),  // #776d5b
-        ("104", (110, 115, 85)),  // #6e7355
-        ("496", (108, 116, 97)),  // #6c7461
-        ("036", (130, 101, 86)),  // #826556
-        ("554", (93, 115, 105)),  // #5d7369
-        ("598", (114, 106, 87)),  // #726a57
+        ("380", (104, 145, 92)),  // Italia — verde oliva caldo
+        ("276", (128, 124, 114)), // Germania — grigio caldo pietra
+        ("250", (88, 126, 168)),  // Francia — blu carta caldo
+        ("826", (184, 96, 98)),   // Regno Unito — rosso caldo britannico
+        ("724", (204, 160, 82)),  // Spagna — ocra dorata
+        ("620", (92, 138, 102)),  // Portogallo — verde caldo
+        ("528", (206, 134, 76)),  // Paesi Bassi — arancio caldo
+        ("056", (188, 168, 104)), // Belgio — sabbia dorata
+        ("442", (134, 158, 152)), // Lussemburgo
+        ("756", (182, 92, 86)),   // Svizzera — rosso alpino
+        ("040", (188, 164, 138)), // Austria — pergamena calda
+        ("203", (108, 148, 150)), // Rep. Ceca
+        ("703", (136, 162, 166)), // Slovacchia
+        ("616", (186, 114, 122)), // Polonia — rosa corallo caldo
+        ("348", (166, 126, 82)),  // Ungheria — bronzo caldo
+        ("642", (196, 170, 88)),  // Romania — giallo caldo
+        ("100", (118, 148, 98)),  // Bulgaria
+        ("300", (108, 150, 178)), // Grecia — azzurro egeo caldo
+        ("372", (102, 154, 96)),  // Irlanda — verde smeraldo caldo
+        ("191", (132, 146, 162)), // Croazia
+        ("705", (116, 154, 142)), // Slovenia
+        ("688", (148, 122, 142)), // Serbia
+        ("070", (162, 148, 114)), // Bosnia
+        ("008", (174, 98, 92)),   // Albania
+        ("807", (178, 152, 106)), // Macedonia del Nord
+        ("499", (132, 144, 114)), // Montenegro
+        ("498", (168, 156, 102)), // Moldavia
+        ("196", (188, 156, 106)), // Cipro
+        ("752", (94, 134, 166)),  // Svezia
+        ("578", (168, 102, 106)), // Norvegia
+        ("246", (168, 174, 166)), // Finlandia — avorio chiaro
+        ("208", (176, 110, 96)),  // Danimarca
+        ("352", (136, 162, 172)), // Islanda
+        ("233", (118, 148, 164)), // Estonia
+        ("428", (168, 106, 106)), // Lettonia
+        ("440", (174, 152, 92)),  // Lituania
+        ("643", (168, 86, 78)),   // Russia — cremisi terracotta
+        ("804", (198, 172, 88)),  // Ucraina — grano dorato
+        ("112", (128, 152, 104)), // Bielorussia
+        ("268", (174, 116, 104)), // Georgia
+        ("051", (178, 138, 98)),  // Armenia
+        ("031", (108, 148, 146)), // Azerbaigian
+        ("398", (154, 164, 126)), // Kazakistan
+        ("860", (128, 156, 140)), // Uzbekistan
+        ("795", (176, 158, 112)), // Turkmenistan
+        ("417", (182, 140, 106)), // Kirghizistan
+        ("762", (164, 136, 110)), // Tagikistan
+        ("792", (198, 158, 118)), // Turchia — rame caldo
+        ("364", (122, 148, 110)), // Iran
+        ("368", (178, 150, 108)), // Iraq
+        ("760", (172, 134, 106)), // Siria
+        ("682", (108, 146, 102)), // Arabia Saudita
+        ("784", (134, 156, 134)), // EAU
+        ("634", (168, 112, 116)), // Qatar
+        ("414", (146, 162, 152)), // Kuwait
+        ("512", (180, 136, 108)), // Oman
+        ("887", (172, 132, 98)),  // Yemen
+        ("400", (184, 156, 120)), // Giordania
+        ("376", (112, 148, 174)), // Israele
+        ("422", (174, 128, 110)), // Libano
+        ("818", (198, 168, 112)), // Egitto — oro deserto
+        ("434", (144, 156, 112)), // Libia
+        ("788", (180, 122, 102)), // Tunisia
+        ("012", (128, 154, 112)), // Algeria
+        ("504", (184, 116, 94)),  // Marocco — terracotta
+        ("729", (176, 144, 108)), // Sudan
+        ("710", (114, 150, 108)), // Sudafrica
+        ("566", (104, 148, 104)), // Nigeria
+        ("231", (152, 154, 98)),  // Etiopia
+        ("404", (172, 124, 100)), // Kenya
+        ("834", (120, 154, 132)), // Tanzania
+        ("180", (146, 156, 106)), // RD del Congo
+        ("024", (176, 118, 98)),  // Angola
+        ("508", (144, 154, 112)), // Mozambico
+        ("288", (186, 158, 96)),  // Ghana
+        ("384", (186, 142, 94)),  // Costa d'Avorio
+        ("686", (136, 156, 110)), // Senegal
+        ("450", (174, 134, 108)), // Madagascar
+        ("516", (184, 156, 118)), // Namibia
+        ("072", (130, 156, 162)), // Botswana
+        ("716", (166, 144, 102)), // Zimbabwe
+        ("894", (128, 154, 110)), // Zambia
+        ("706", (122, 152, 162)), // Somalia
+        ("466", (182, 158, 110)), // Mali
+        ("562", (188, 150, 106)), // Niger
+        ("148", (168, 148, 112)), // Ciad
+        ("120", (124, 150, 106)), // Camerun
+        ("840", (92, 134, 174)),  // Stati Uniti — blu atlantico caldo
+        ("124", (182, 112, 100)), // Canada — rosso acero caldo
+        ("484", (110, 150, 104)), // Messico — verde agave
+        ("076", (98, 148, 94)),   // Brasile — verde foresta caldo
+        ("032", (114, 154, 178)), // Argentina — celeste caldo
+        ("152", (174, 112, 102)), // Cile
+        ("170", (194, 168, 94)),  // Colombia
+        ("604", (184, 138, 102)), // Perù
+        ("862", (150, 144, 98)),  // Venezuela
+        ("218", (176, 160, 102)), // Ecuador
+        ("068", (148, 156, 106)), // Bolivia
+        ("600", (132, 150, 158)), // Paraguay
+        ("858", (138, 166, 176)), // Uruguay
+        ("192", (122, 154, 162)), // Cuba
+        ("304", (166, 174, 172)), // Groenlandia
+        ("156", (202, 160, 86)),  // Cina — oro imperiale caldo
+        ("356", (194, 138, 96)),  // India — zafferano caldo
+        ("392", (202, 152, 144)), // Giappone — rosa ciliegio caldo
+        ("410", (110, 148, 174)), // Corea del Sud
+        ("408", (168, 96, 92)),   // Corea del Nord
+        ("158", (122, 154, 172)), // Taiwan
+        ("586", (108, 148, 108)), // Pakistan
+        ("050", (118, 156, 124)), // Bangladesh
+        ("004", (172, 144, 110)), // Afghanistan
+        ("360", (178, 118, 100)), // Indonesia
+        ("704", (174, 120, 96)),  // Vietnam
+        ("764", (136, 146, 162)), // Thailandia
+        ("458", (166, 152, 104)), // Malesia
+        ("608", (166, 144, 112)), // Filippine
+        ("104", (152, 156, 106)), // Myanmar
+        ("496", (150, 156, 120)), // Mongolia
+        ("036", (184, 132, 102)), // Australia — ocra outback
+        ("554", (124, 154, 134)), // Nuova Zelanda
+        ("598", (158, 142, 108)), // Papua Nuova Guinea
     ];
     const MINOR: &[(u8, u8, u8)] = &[
-        (90, 111, 94),   // #5a6f5e
-        (93, 113, 128),  // #5d7180
-        (135, 120, 88),  // #877858
-        (125, 93, 91),   // #7d5d5b
-        (108, 116, 92),  // #6c745c
-        (117, 105, 117), // #756975
-        (133, 108, 84),  // #856c54
-        (89, 114, 114),  // #597272
-        (124, 118, 90),  // #7c765a
-        (104, 111, 120), // #686f78
-        (132, 98, 88),   // #846258
-        (97, 116, 100),  // #617464
-        (120, 110, 96),  // #786e60
-        (99, 109, 125),  // #636d7d
-        (127, 114, 84),  // #7f7254
-        (112, 97, 99),   // #706163
+        (124, 152, 116),
+        (122, 150, 168),
+        (188, 160, 106),
+        (174, 120, 112),
+        (148, 158, 114),
+        (162, 138, 152),
+        (184, 142, 102),
+        (118, 154, 146),
+        (172, 158, 110),
+        (140, 150, 158),
+        (182, 126, 106),
+        (132, 158, 126),
+        (168, 146, 118),
+        (132, 146, 166),
+        (176, 152, 102),
+        (158, 128, 126),
     ];
     if let Some(&(_, (r, g, b))) = EXPLICIT.iter().find(|(iso, _)| *iso == iso_num) {
         return Color::srgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
@@ -1206,44 +1450,22 @@ mod tests {
 
     #[test]
     fn nation_color_featured_hoi4() {
-        assert_hex("380", [0x55, 0x70, 0x4e]); // Italia #55704e
-        assert_hex("840", [0x47, 0x63, 0x7f]); // USA #47637f
-        assert_hex("643", [0x7c, 0x43, 0x3f]); // Russia #7c433f
-        assert_hex("156", [0x94, 0x7c, 0x4b]); // Cina #947c4b
+        assert_hex("380", [104, 145, 92]); // Italia
+        assert_hex("840", [92, 134, 174]); // USA
+        assert_hex("643", [168, 86, 78]); // Russia
+        assert_hex("156", [202, 160, 86]); // Cina
     }
 
     #[test]
     fn nation_color_minor_falls_back_to_hoi4_minor_palette() {
-        // 214 (Dominican Rep.) has no explicit HOI4 entry; web hashIso -> index 8.
-        assert_hex("214", [0x7c, 0x76, 0x5a]); // #7c765a
-        const MINOR: [[u8; 3]; 16] = [
-            [90, 111, 94],
-            [93, 113, 128],
-            [135, 120, 88],
-            [125, 93, 91],
-            [108, 116, 92],
-            [117, 105, 117],
-            [133, 108, 84],
-            [89, 114, 114],
-            [124, 118, 90],
-            [104, 111, 120],
-            [132, 98, 88],
-            [97, 116, 100],
-            [120, 110, 96],
-            [99, 109, 125],
-            [127, 114, 84],
-            [112, 97, 99],
-        ];
+        // 214 (Dominican Rep.) has no explicit entry; hashIso -> index 8.
+        assert_hex("214", [172, 158, 110]);
         let got = srgb_channels("214");
-        assert!(MINOR.iter().any(|expected| {
-            (0..3).all(|i| (got[i] - expected[i] as f32 / 255.0).abs() <= 1.0 / 255.0)
-        }));
         let smax = got.iter().copied().fold(f32::MIN, f32::max);
         let smin = got.iter().copied().fold(f32::MAX, f32::min);
         assert!(
-            smax - smin < 0.20,
-            "minor not desaturated: spread {}",
-            smax - smin
+            smax - smin < 0.35 && smax > 0.5,
+            "minor color should be warm and legible: {got:?}"
         );
     }
 
@@ -1373,37 +1595,37 @@ mod tests {
 
     #[test]
     fn gdp_per_capita_bands_at_boundaries() {
-        assert_color(gdp_per_capita_color(9.99), [0x8a, 0x4a, 0x3a]); // <10 #8a4a3a
-        assert_color(gdp_per_capita_color(10.0), [0xb0, 0x8d, 0x4f]); // 10-30 #b08d4f
-        assert_color(gdp_per_capita_color(29.99), [0xb0, 0x8d, 0x4f]);
-        assert_color(gdp_per_capita_color(30.0), [0x4f, 0x7d, 0x8a]); // >=30 #4f7d8a
+        assert_color(gdp_per_capita_color(9.99), GDP_PER_CAPITA_COLORS[0]);
+        assert_color(gdp_per_capita_color(10.0), GDP_PER_CAPITA_COLORS[1]);
+        assert_color(gdp_per_capita_color(29.99), GDP_PER_CAPITA_COLORS[1]);
+        assert_color(gdp_per_capita_color(30.0), GDP_PER_CAPITA_COLORS[2]);
     }
 
     #[test]
     fn energy_bands_at_boundaries() {
-        assert_color(energy_color(0.96), [0x9c, 0x3d, 0x34]); // <0.97 #9c3d34
-        assert_color(energy_color(0.97), [0xc1, 0x9a, 0x3f]); // 0.97-1.0 #c19a3f
-        assert_color(energy_color(0.999), [0xc1, 0x9a, 0x3f]);
-        assert_color(energy_color(1.0), [0x4f, 0x7d, 0x5a]); // >=1.0 #4f7d5a
+        assert_color(energy_color(0.96), ENERGY_COLORS[0]);
+        assert_color(energy_color(0.97), ENERGY_COLORS[1]);
+        assert_color(energy_color(0.999), ENERGY_COLORS[1]);
+        assert_color(energy_color(1.0), ENERGY_COLORS[2]);
     }
 
     #[test]
     fn debt_bands_at_boundaries() {
-        assert_color(debt_color(59.99), [0x4f, 0x7d, 0x8a]); // <60 #4f7d8a
-        assert_color(debt_color(60.0), [0xc1, 0x9a, 0x3f]); // 60-100 #c19a3f
-        assert_color(debt_color(100.0), [0xc1, 0x9a, 0x3f]);
-        assert_color(debt_color(100.01), [0x9c, 0x3d, 0x34]); // >100 #9c3d34
+        assert_color(debt_color(59.99), DEBT_COLORS[0]);
+        assert_color(debt_color(60.0), DEBT_COLORS[1]);
+        assert_color(debt_color(100.0), DEBT_COLORS[1]);
+        assert_color(debt_color(100.01), DEBT_COLORS[2]);
     }
 
     #[test]
     fn drought_and_bloc_bands() {
-        assert_color(drought_color(0.19), [0x4f, 0x7d, 0x5a]);
-        assert_color(drought_color(0.2), [0xc1, 0x9a, 0x3f]);
-        assert_color(drought_color(0.5), [0xc1, 0x9a, 0x3f]);
-        assert_color(drought_color(0.51), [0x9c, 0x3d, 0x34]);
-        assert_color(bloc_color(BlocId::Western), [0x3a, 0x6e, 0xa5]);
-        assert_color(bloc_color(BlocId::Eastern), [0xa5, 0x3a, 0x3a]);
-        assert_color(bloc_color(BlocId::Nonaligned), [0x8a, 0x8f, 0x98]);
+        assert_color(drought_color(0.19), DROUGHT_COLORS[0]);
+        assert_color(drought_color(0.2), DROUGHT_COLORS[1]);
+        assert_color(drought_color(0.5), DROUGHT_COLORS[1]);
+        assert_color(drought_color(0.51), DROUGHT_COLORS[2]);
+        assert_color(bloc_color(BlocId::Western), BLOC_WESTERN_COLOR);
+        assert_color(bloc_color(BlocId::Eastern), BLOC_EASTERN_COLOR);
+        assert_color(bloc_color(BlocId::Nonaligned), BLOC_NONALIGNED_COLOR);
         // No bloc yet (opening save before review) falls back to no-data grey.
         let metrics = NationMetrics {
             gdp_per_capita_k: 1.0,
@@ -1418,8 +1640,28 @@ mod tests {
         );
         assert_color(
             paint_color(MapMode::Clima, "380", Some(metrics)),
-            [0x4f, 0x7d, 0x5a],
+            DROUGHT_COLORS[0],
         );
+    }
+
+    #[test]
+    fn country_land_index_keeps_sampled_sites_strictly_on_land() {
+        let shapes = load_countries().expect("countries");
+        let index = CountryLandIndex::from_shapes(&shapes);
+        // Rome is inside Italy; mid-Tyrrhenian Sea is water (not inside Italy).
+        assert!(index.contains_point("380", 12.5, 41.9));
+        assert!(!index.contains_point("380", 11.2, 40.2));
+        for iso in ["380", "250", "724", "392", "840"] {
+            let econ = crate::economy::economy_for(iso).expect(iso);
+            let sites = index.sample_land_sites(iso, econ.lat as f32, econ.lon as f32, 12);
+            assert_eq!(sites.len(), 12);
+            for (lat, lon) in sites {
+                assert!(
+                    index.contains_point(iso, f64::from(lon), f64::from(lat)),
+                    "sampled site ({lat}, {lon}) for {iso} landed outside territory!"
+                );
+            }
+        }
     }
 
     #[test]

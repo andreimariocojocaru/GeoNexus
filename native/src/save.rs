@@ -293,6 +293,8 @@ pub struct SaveMeta {
     #[serde(default)]
     pub nation_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nation_iso: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nation_flag: Option<String>,
     #[serde(default)]
     pub date_str: String,
@@ -300,6 +302,27 @@ pub struct SaveMeta {
     pub gdp_b: f64,
     #[serde(default)]
     pub role: String,
+}
+
+/// Diagnostic info for a corrupted or incompatible `.json` file inside `saves/` (#61).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveSlotDiagnostic {
+    pub file_name: String,
+    pub slot: String,
+    pub error: String,
+}
+
+/// Combined scan of `saves/`: valid slots sorted newest-first + corrupted diagnostics.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SaveScanReport {
+    pub valid: Vec<SaveSlotMeta>,
+    pub invalid: Vec<SaveSlotDiagnostic>,
+}
+
+/// Directory for exported/imported backup saves (`saves/backups`), consistent
+/// across dev (`native/saves/backups`) and release (`<exe_dir>/saves/backups`).
+pub fn backup_dir() -> PathBuf {
+    save_dir().join("backups")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -467,6 +490,7 @@ pub fn save_meta_from_native(save: &NativeSave) -> SaveMeta {
     let gdp_b = nation.map(|nation| nation.gdp_b.round()).unwrap_or(0.0);
     SaveMeta {
         nation_name,
+        nation_iso: Some(save.player_iso.clone()),
         nation_flag: None,
         date_str: format_sim_date(save.day),
         gdp_b,
@@ -579,17 +603,58 @@ pub fn write_save_slot(
     })
 }
 
+/// Formats an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) into a compact
+/// human-readable Italian date/time (`DD/MM/YYYY HH:MM`) for the Save/Load UI.
+pub fn format_saved_timestamp(iso: &str) -> String {
+    let bytes = iso.as_bytes();
+    if bytes.len() >= 16 && bytes[4] == b'-' && bytes[7] == b'-' && bytes[10] == b'T' {
+        let year = &iso[0..4];
+        let month = &iso[5..7];
+        let day = &iso[8..10];
+        let hm = &iso[11..16];
+        return format!("{day}/{month}/{year} {hm}");
+    }
+    iso.to_string()
+}
+
+/// Check schema major version compatibility: accepts empty/legacy or `1.x.y`.
+fn check_save_version(version: &str) -> Result<(), String> {
+    let trimmed = version.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let major = trimmed.split('.').next().unwrap_or("");
+    match major.parse::<u32>() {
+        Ok(1) => Ok(()),
+        Ok(other) => Err(format!(
+            "Versione salvataggio incompatibile (v{trimmed}, major {other}; supportata 1.x)"
+        )),
+        Err(_) => Err(format!("Versione salvataggio non riconosciuta ({trimmed})")),
+    }
+}
+
 /// Read one save file: wrapper first, bare legacy `NativeSave` fallback.
+/// Produces user-facing Italian diagnostics distinguishing JSON syntax errors,
+/// version incompatibilities, and out-of-range simulation data (#61).
 pub fn read_save_entry(path: &Path) -> Result<(SaveSlotMeta, NativeSave), String> {
     let text = std::fs::read_to_string(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             "Salvataggio non trovato".into()
         } else {
-            format!("Impossibile leggere il salvataggio: {err}")
+            format!("Impossibile leggere il file: {err}")
         }
     })?;
     let stem = slot_from_path(path);
-    if let Ok(file) = serde_json::from_str::<SaveFile>(&text) {
+    let parsed_value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|_| "Salvataggio danneggiato: JSON non valido".to_string())?;
+    // Check wrapper version explicitly if this looks like a SaveFile wrapper.
+    if let Some(version) = parsed_value.get("version").and_then(|v| v.as_str()) {
+        check_save_version(version)?;
+    }
+    if parsed_value.get("data").is_some() {
+        let file: SaveFile = serde_json::from_value(parsed_value)
+            .map_err(|err| format!("Salvataggio danneggiato: struttura incompatibile ({err})"))?;
+        check_save_version(&file.version)?;
         file.data
             .validate()
             .map_err(|err| format!("Salvataggio danneggiato: {err}"))?;
@@ -598,11 +663,14 @@ pub fn read_save_entry(path: &Path) -> Result<(SaveSlotMeta, NativeSave), String
         } else {
             file.slot
         };
-        let meta = if meta_is_empty(&file.meta) {
+        let mut meta = if meta_is_empty(&file.meta) {
             save_meta_from_native(&file.data)
         } else {
             file.meta
         };
+        if meta.nation_iso.is_none() {
+            meta.nation_iso = Some(file.data.player_iso.clone());
+        }
         return Ok((
             SaveSlotMeta {
                 slot,
@@ -612,7 +680,7 @@ pub fn read_save_entry(path: &Path) -> Result<(SaveSlotMeta, NativeSave), String
             file.data,
         ));
     }
-    match serde_json::from_str::<NativeSave>(&text) {
+    match serde_json::from_value::<NativeSave>(parsed_value) {
         Ok(save) => {
             save.validate()
                 .map_err(|err| format!("Salvataggio danneggiato: {err}"))?;
@@ -626,17 +694,20 @@ pub fn read_save_entry(path: &Path) -> Result<(SaveSlotMeta, NativeSave), String
                 save,
             ))
         }
-        Err(_) => Err("Salvataggio danneggiato: JSON non valido".into()),
+        Err(err) => Err(format!(
+            "Salvataggio danneggiato: formato non riconosciuto ({err})"
+        )),
     }
 }
 
-/// List all readable `*.json` slots, newest first (ISO timestamp desc, slot asc).
-/// Corrupted files are skipped with a warning; bare legacy saves are derived.
-pub fn list_save_slots(dir: &Path) -> Vec<SaveSlotMeta> {
+/// Scan `dir` for all `*.json` saves, separating valid slots (sorted newest
+/// first) from corrupted/incompatible files with user-facing diagnostics (#61).
+pub fn scan_save_slots(dir: &Path) -> SaveScanReport {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return SaveScanReport::default();
     };
-    let mut saves = Vec::new();
+    let mut valid = Vec::new();
+    let mut invalid = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() {
@@ -649,18 +720,145 @@ pub fn list_save_slots(dir: &Path) -> Vec<SaveSlotMeta> {
         if !is_json {
             continue;
         }
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("unknown.json")
+            .to_string();
         match read_save_entry(&path) {
-            Ok((meta, _)) => saves.push(meta),
-            Err(err) => warn!("Skipping save {}: {err}", path.display()),
+            Ok((meta, _)) => valid.push(meta),
+            Err(err) => {
+                warn!("Corrupted or incompatible save {}: {err}", path.display());
+                invalid.push(SaveSlotDiagnostic {
+                    slot: slot_from_path(&path),
+                    file_name,
+                    error: err,
+                });
+            }
         }
     }
-    saves.sort_by(|left, right| {
+    valid.sort_by(|left, right| {
         right
             .saved_at
             .cmp(&left.saved_at)
             .then_with(|| left.slot.cmp(&right.slot))
     });
-    saves
+    invalid.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    SaveScanReport { valid, invalid }
+}
+
+/// List all readable `*.json` slots, newest first (ISO timestamp desc, slot asc).
+#[cfg(test)]
+pub fn list_save_slots(dir: &Path) -> Vec<SaveSlotMeta> {
+    scan_save_slots(dir).valid
+}
+
+/// Safely delete a single corrupted `.json` filename located directly inside `dir`.
+pub fn delete_corrupted_file(dir: &Path, file_name: &str) -> Result<(), String> {
+    if file_name.is_empty()
+        || file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name.contains("..")
+        || !file_name.to_ascii_lowercase().ends_with(".json")
+    {
+        return Err("Nome file non valido".into());
+    }
+    let path = dir.join(file_name);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// Export a validated save slot into `backups_dir` as a timestamped backup JSON (#61).
+pub fn export_save_backup(
+    saves_dir: &Path,
+    backups_dir: &Path,
+    raw_slot: &str,
+) -> Result<PathBuf, String> {
+    let slot = sanitize_slot(raw_slot);
+    let src = save_path_for(saves_dir, &slot);
+    let (meta, save) = read_save_entry(&src)?;
+    let stamp: String = iso8601_now()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let file_name = format!("{slot}_backup_{stamp}.json");
+    let dest = backups_dir.join(file_name);
+    let wrapped = SaveFile {
+        version: SAVE_VERSION.into(),
+        slot: meta.slot,
+        saved_at: if meta.saved_at.is_empty() {
+            iso8601_now()
+        } else {
+            meta.saved_at
+        },
+        meta: meta.meta,
+        data: save,
+    };
+    let text = serde_json::to_string_pretty(&wrapped).map_err(|err| err.to_string())?;
+    atomic_write(&dest, &text)?;
+    Ok(dest)
+}
+
+/// List available `.json` backup filenames inside `backups_dir`, newest first.
+pub fn list_backup_files(backups_dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(backups_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_file() {
+                return None;
+            }
+            let is_json = p
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+            if !is_json {
+                return None;
+            }
+            p.file_name()?.to_str().map(str::to_string)
+        })
+        .collect();
+    files.sort_by(|a, b| b.cmp(a));
+    files
+}
+
+/// Import and validate a backup `.json` (from an explicit file path or filename
+/// inside `backups_dir`) into `saves_dir` as a multi-slot save (#61).
+pub fn import_save_backup(
+    source_input: &str,
+    backups_dir: &Path,
+    saves_dir: &Path,
+) -> Result<SaveSlotMeta, String> {
+    let trimmed = source_input.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return Err("Inserisci il nome di un backup o un percorso file .json".into());
+    }
+    let direct = PathBuf::from(trimmed);
+    let source = if direct.is_file() {
+        direct
+    } else {
+        let in_backups = backups_dir.join(trimmed);
+        if in_backups.is_file() {
+            in_backups
+        } else {
+            return Err(format!("File backup non trovato: {trimmed}"));
+        }
+    };
+    let (meta, save) = read_save_entry(&source)?;
+    let base_slot = sanitize_slot(&meta.slot);
+    // Avoid silently clobbering an existing slot: append `_imported` if needed.
+    let target_slot = if save_path_for(saves_dir, &base_slot).exists() {
+        sanitize_slot(&format!("{base_slot}_imported"))
+    } else {
+        base_slot
+    };
+    write_save_slot(saves_dir, &target_slot, &save)
 }
 
 /// Delete `<dir>/<sanitized slot>.json`. Missing file is not an error (web parity).
@@ -1764,5 +1962,84 @@ mod b3_save_tests {
             Some("tax_wedge_cut")
         );
         assert_eq!(roundtrip.mandate.promises.len(), 3);
+    }
+
+    #[test]
+    fn scan_reports_corrupted_and_incompatible_saves_while_sorting_valid_ones() {
+        let dir = std::env::temp_dir().join(format!("geonexus-scan-diag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let save = NativeSave {
+            day: 12,
+            market: GlobalMarket::default(),
+            climate: SavedClimate {
+                co2_ppm: 427.2,
+                warming_c: 0.0,
+                reference_emission_mt: 0.0,
+            },
+            wars: ActiveWars::default(),
+            intel: IntelState::default(),
+            diplomacy: DiplomacyState::default(),
+            campaign: CampaignState::default(),
+            events: EventState::default(),
+            mandate: MandateState::default(),
+            player_iso: "380".into(),
+            news: Vec::new(),
+            nations: crate::economy::world_isos()
+                .map(|iso| crate::economy::economy_for(iso).expect(iso))
+                .collect(),
+        };
+        let _ = write_save_slot(&dir, "valido", &save).expect("write valid");
+        std::fs::write(dir.join("rotto.json"), "{ invalid json").expect("write bad json");
+        std::fs::write(
+            dir.join("futuro.json"),
+            r#"{"version":"2.0.0","slot":"futuro","savedAt":"2026-12-25T10:00:00Z","data":{}}"#,
+        )
+        .expect("write future version");
+
+        let report = scan_save_slots(&dir);
+        assert_eq!(report.valid.len(), 1);
+        assert_eq!(report.valid[0].slot, "valido");
+        assert_eq!(report.valid[0].meta.nation_iso.as_deref(), Some("380"));
+        assert_eq!(report.invalid.len(), 2);
+        let future_diag = report
+            .invalid
+            .iter()
+            .find(|d| d.file_name == "futuro.json")
+            .expect("future diag");
+        assert!(
+            future_diag.error.contains("incompatibile"),
+            "{}",
+            future_diag.error
+        );
+        let bad_diag = report
+            .invalid
+            .iter()
+            .find(|d| d.file_name == "rotto.json")
+            .expect("bad diag");
+        assert!(
+            bad_diag.error.contains("JSON non valido"),
+            "{}",
+            bad_diag.error
+        );
+
+        // Export and import backup roundtrip (#61)
+        let backups = dir.join("backups");
+        let exported = export_save_backup(&dir, &backups, "valido").expect("export");
+        assert!(exported.is_file());
+        let listed = list_backup_files(&backups);
+        assert_eq!(listed.len(), 1);
+        let imported = import_save_backup(&listed[0], &backups, &dir).expect("import");
+        assert_eq!(imported.slot, "valido_imported");
+        assert_eq!(
+            format_saved_timestamp("2026-12-25T23:45:10Z"),
+            "25/12/2026 23:45"
+        );
+
+        delete_corrupted_file(&dir, "rotto.json").expect("delete corrupted");
+        assert!(!dir.join("rotto.json").exists());
+        assert!(delete_corrupted_file(&dir, "../evil.json").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

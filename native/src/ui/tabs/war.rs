@@ -24,11 +24,13 @@ pub(crate) fn war_choice_button(
         let response = ui.add_enabled(
             enabled,
             egui::Button::new(
-                egui::RichText::new(label).size(11.0).color(crate::theme::TEXT_PRIMARY)
+                egui::RichText::new(label)
+                    .size(11.0)
+                    .color(crate::theme::TEXT_PRIMARY),
             )
-                .fill(crate::theme::BUTTON_BG)
-                .stroke(egui::Stroke::new(1.0, crate::theme::BUTTON_HOVER_BORDER))
-                .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_SM)),
+            .fill(crate::theme::BUTTON_BG)
+            .stroke(egui::Stroke::new(1.0, crate::theme::BUTTON_HOVER_BORDER))
+            .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_SM)),
         );
         if response.hovered() {
             (
@@ -336,10 +338,21 @@ pub(crate) fn draw_tab_war(
             };
             let row = ui
                 .horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    crate::flags::draw_flag(ui, &war.attacker, 12.0);
+                    ui.label(
+                        egui::RichText::new(format!("{} vs ", attacker,))
+                            .size(11.5)
+                            .color(if mine {
+                                crate::theme::ACCENT_CRIMSON
+                            } else {
+                                crate::theme::TEXT_SECONDARY
+                            }),
+                    );
+                    crate::flags::draw_flag(ui, &war.defender, 12.0);
                     ui.label(
                         egui::RichText::new(format!(
-                            "{} vs {}{}{}",
-                            attacker,
+                            "{}{}{}",
                             defender,
                             ally_suffix,
                             if mine { " · tuo" } else { "" }

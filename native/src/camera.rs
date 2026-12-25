@@ -16,7 +16,7 @@ use crate::{
     game::{MapView, PlayPhase},
     globe::GLOBE_RADIUS,
     overlay::UiOverlayState,
-    picking::{clear_map_hover, shell_blocks_pointer, NationFocus, ShellPointerBlock, UiRect},
+    picking::{clear_map_hover, shell_blocks_pointer, NationFocus, ShellPointerBlock},
     settings::GameSettings,
 };
 
@@ -25,17 +25,21 @@ use crate::{
 // at the default 45° FOV. Web Globe3D uses 2.65..7.2.
 const MIN_DISTANCE: f32 = GLOBE_RADIUS + 0.6;
 const MAX_DISTANCE: f32 = GLOBE_RADIUS * 3.5;
-const START_DISTANCE: f32 = 6.0;
+const START_DISTANCE: f32 = 5.1;
+// Initial framing on Europe (slightly west of central Europe so Europe sits
+// cleanly in the open viewport beside the left start menu).
+const START_EUROPE_LAT: f32 = 47.0;
+const START_EUROPE_LON: f32 = 5.0;
 // Framing distance after a focus glide when starting far out (web targetDist).
-const FOCUS_DISTANCE: f32 = 3.65;
+const FOCUS_DISTANCE: f32 = 3.85;
 const FOCUS_DURATION: f32 = 0.6;
 const YAW_SPEED: f32 = 0.005;
 const PITCH_SPEED: f32 = 0.005;
 const ZOOM_SPEED: f32 = 0.12;
 const PITCH_LIMIT: f32 = FRAC_PI_2 - 0.05;
-const MAP_HEIGHT: f32 = 240.0;
-const MAP_MAX_HEIGHT: f32 = 820.0;
-const MAP_FIT_MARGIN: f32 = 1.1;
+const MAP_MIN_HEIGHT: f32 = 24.0;
+const MAP_HEIGHT: f32 = 200.0;
+const MAP_MAX_HEIGHT: f32 = 229.36;
 const MAP_WORLD_WIDTH: f32 = 360.0;
 
 pub struct OrbitCameraPlugin;
@@ -87,15 +91,49 @@ pub(crate) struct MapCamera {
     initial_frame_set: bool,
 }
 
+/// Curated geographic focus target `(lat, lon, preferred_orbit_distance)` so
+/// large/sprawling nations (like USA, Russia, Canada, China, Brazil, Australia)
+/// frame their continental heartland cleanly rather than an east-coast capital
+/// or an overseas territory.
+pub fn nation_focus_target(iso: &str, fallback_lat: f32, fallback_lon: f32) -> (f32, f32, f32) {
+    match iso {
+        "380" => (42.5, 12.6, 3.85),   // Italia
+        "840" => (39.5, -98.5, 4.45),  // Stati Uniti (continentali)
+        "250" => (46.6, 2.3, 3.90),    // Francia metropolitana
+        "724" => (40.2, -3.7, 3.90),   // Spagna
+        "276" => (51.1, 10.4, 3.85),   // Germania
+        "826" => (54.4, -2.5, 3.90),   // Regno Unito
+        "643" => (61.0, 90.0, 4.75),   // Russia
+        "156" => (35.8, 104.0, 4.40),  // Cina
+        "124" => (56.5, -96.0, 4.55),  // Canada
+        "076" => (-14.2, -51.9, 4.35), // Brasile
+        "036" => (-25.3, 133.8, 4.30), // Australia
+        "356" => (22.5, 79.0, 4.15),   // India
+        "392" => (36.5, 138.0, 3.95),  // Giappone
+        "804" => (49.0, 31.4, 3.90),   // Ucraina
+        "792" => (39.0, 35.2, 3.95),   // Turchia
+        "484" => (23.6, -102.5, 4.15), // Messico
+        "032" => (-36.5, -64.0, 4.30), // Argentina
+        "710" => (-29.0, 24.0, 4.10),  // Sudafrica
+        "682" => (24.0, 45.0, 4.10),   // Arabia Saudita
+        "360" => (-2.5, 118.0, 4.30),  // Indonesia
+        _ => (fallback_lat, fallback_lon, FOCUS_DISTANCE),
+    }
+}
+
 fn spawn_camera(mut commands: Commands) {
+    let (start_yaw, start_pitch) = yaw_pitch_for_lat_lon(START_EUROPE_LAT, START_EUROPE_LON);
     let orbit = OrbitCamera {
-        yaw: 0.4,
-        pitch: 0.25,
+        yaw: start_yaw,
+        pitch: start_pitch,
         distance: START_DISTANCE,
         tween: None,
         focus_nonce: 0,
-        selected_iso: None,
+        // Seed with the default initial selection so opening the main menu
+        // stays framed over Europe until the user explicitly picks a nation.
+        selected_iso: Some(crate::economy::player_iso().to_string()),
     };
+    let europe_flat = crate::map::flat_project(12.0, 44.0);
     commands.spawn((
         Name::new("OrbitCamera"),
         Camera3d::default(),
@@ -104,7 +142,7 @@ fn spawn_camera(mut commands: Commands) {
         orbit_transform(&orbit),
         orbit,
         MapCamera {
-            center: Vec2::ZERO,
+            center: europe_flat,
             height: MAP_HEIGHT,
             initial_frame_set: false,
         },
@@ -114,13 +152,29 @@ fn spawn_camera(mut commands: Commands) {
 fn sync_camera_mode(
     phase: Res<PlayPhase>,
     view: Res<MapView>,
-    mut camera: Single<(&mut Transform, &mut Projection, &OrbitCamera, &MapCamera)>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut camera: Single<(
+        &mut Transform,
+        &mut Projection,
+        &OrbitCamera,
+        &mut MapCamera,
+    )>,
 ) {
     if !phase.is_changed() && !view.is_changed() {
         return;
     }
     let (transform, projection, orbit, map) = &mut *camera;
     if showing_map(*phase, *view) {
+        let viewport = windows.iter().next().map_or(Vec2::new(1600.0, 900.0), |w| {
+            Vec2::new(w.width(), w.height())
+        });
+        let max_h = map_max_fit_height(viewport).max(MAP_MIN_HEIGHT);
+        map.height = map.height.clamp(MAP_MIN_HEIGHT, max_h);
+        map.center = clamp_map_center(
+            map.center,
+            map.height,
+            logical_viewport_aspect(Some(viewport)),
+        );
         **projection = Projection::Orthographic(OrthographicProjection {
             scaling_mode: ScalingMode::FixedVertical {
                 viewport_height: map.height,
@@ -191,6 +245,13 @@ fn orbit_camera(
     }
     let (transform, projection, orbit, map, map_camera, camera_global) = &mut *camera;
     if showing_map(*phase, *view) {
+        let viewport = windows
+            .iter()
+            .next()
+            .map_or(Vec2::new(1600.0, 900.0), |window| {
+                Vec2::new(window.width(), window.height())
+            });
+        let max_fit_h = map_max_fit_height(viewport).max(MAP_MIN_HEIGHT);
         let keyboard_axes = if !egui.wants_any_keyboard_input() && !overlay_open {
             keyboard_pan_axes(key_input)
         } else {
@@ -201,9 +262,7 @@ fn orbit_camera(
                 && ((mouse_buttons.pressed(MouseButton::Left)
                     && mouse_motion.delta != Vec2::ZERO)
                     || mouse_scroll.delta.y != 0.0));
-        let frame = windows.iter().next().and_then(|window| {
-            initial_map_frame(map, Vec2::new(window.width(), window.height()), &block)
-        });
+        let frame = initial_map_frame(map, viewport, &block);
         if apply_initial_map_frame(map, frame, manual_camera_input) {
             if let Projection::Orthographic(ortho) = &mut **projection {
                 ortho.scaling_mode = ScalingMode::FixedVertical {
@@ -211,26 +270,24 @@ fn orbit_camera(
                 };
             }
         }
+        // Handle explicit focus requests (e.g. clicking HUD nation chip) in 2D map too.
+        if focus.nonce != 0 && focus.nonce != orbit.focus_nonce {
+            orbit.focus_nonce = focus.nonce;
+            map.initial_frame_set = true;
+            map.center = crate::map::flat_project(focus.lon as f64, focus.lat as f64);
+        }
         // WASD / arrows pan (web WorldMapHOI4 listens on window; here gated
         // by egui keyboard focus and open modals so TextEdit/modal keys stay
         // with egui).
         if keyboard_axes != Vec2::ZERO {
-            let viewport_height = windows.iter().next().map_or(900.0, Window::height);
-            let speed = keyboard_pan_speed(map.height, viewport_height);
+            let speed = keyboard_pan_speed(map.height, viewport.y);
             let delta = keyboard_axes * speed * time.delta_secs();
             map.center.x += delta.x;
             map.center.y += delta.y;
         }
-        let viewport = windows
-            .iter()
-            .next()
-            .map_or(Vec2::new(1600.0, 900.0), |window| {
-                Vec2::new(window.width(), window.height())
-            });
         if !pointer_blocked {
             let cursor = windows.iter().next().and_then(Window::cursor_position);
-            // Web dblclick: center on the cursor world point and zoom in 1.75x
-            // (capped at zoom 8 -> map height / 1.75 per step).
+            // Web dblclick: center on the cursor world point and zoom in 1.75x.
             if mouse_buttons.just_pressed(MouseButton::Left) {
                 if let Some(cursor) = cursor {
                     let now = time.elapsed_secs_f64();
@@ -240,13 +297,8 @@ fn orbit_camera(
                     if double {
                         if let Ok(world) = map_camera.viewport_to_world_2d(camera_global, cursor) {
                             map.initial_frame_set = true;
-                            map.height = zoom_in_height(map.height);
+                            map.height = zoom_in_height(map.height).min(max_fit_h);
                             map.center = world;
-                            if let Projection::Orthographic(ortho) = &mut **projection {
-                                ortho.scaling_mode = ScalingMode::FixedVertical {
-                                    viewport_height: map.height,
-                                };
-                            }
                         }
                         *last_map_click = None;
                     } else {
@@ -255,8 +307,9 @@ fn orbit_camera(
                 }
             }
             if mouse_buttons.pressed(MouseButton::Left) {
-                map.center.x -= mouse_motion.delta.x * map.height * 0.002;
-                map.center.y += mouse_motion.delta.y * map.height * 0.002;
+                let world_per_px = map.height / viewport.y.max(1.0);
+                map.center.x -= mouse_motion.delta.x * world_per_px;
+                map.center.y += mouse_motion.delta.y * world_per_px;
             }
             if mouse_scroll.delta.y != 0.0 {
                 let old_height = map.height;
@@ -269,26 +322,31 @@ fn orbit_camera(
                     }
                 }
                 map.height = new_height;
-                if let Projection::Orthographic(ortho) = &mut **projection {
-                    ortho.scaling_mode = ScalingMode::FixedVertical {
-                        viewport_height: map.height,
-                    };
-                }
             }
         }
-        map.center = clamp_map_center_for_shell(map.center, map.height, Some(viewport), &block);
+        // Always clamp height and center to fill the entire viewport edge-to-edge
+        // without showing empty void outside the map borders.
+        map.height = map.height.clamp(MAP_MIN_HEIGHT, max_fit_h);
+        if let Projection::Orthographic(ortho) = &mut **projection {
+            ortho.scaling_mode = ScalingMode::FixedVertical {
+                viewport_height: map.height,
+            };
+        }
+        map.center = clamp_map_center(
+            map.center,
+            map.height,
+            logical_viewport_aspect(Some(viewport)),
+        );
         **transform = map_transform(map);
         return;
     }
-    if pointer_blocked {
-        return;
-    }
 
-    let dragging = mouse_buttons.pressed(MouseButton::Left);
-    let scrolling = mouse_scroll.delta.y != 0.0;
+    let dragging = !pointer_blocked && mouse_buttons.pressed(MouseButton::Left);
+    let scrolling = !pointer_blocked && mouse_scroll.delta.y != 0.0;
 
-    // New focus requests start a glide; the explicit nonce channel wins
-    // over the nation-selection change detected in the same frame.
+    // New focus requests start a glide even when the pointer is over a menu
+    // panel (e.g. clicking a nation in the New Game list); the explicit nonce
+    // channel wins over the nation-selection change detected in the same frame.
     if focus.nonce != 0 && focus.nonce != orbit.focus_nonce {
         orbit.focus_nonce = focus.nonce;
         let distance = if focus.distance > 0.0 {
@@ -305,14 +363,14 @@ fn orbit_camera(
         orbit.selected_iso = selected_iso.map(str::to_string);
         if let Some(iso) = selected_iso {
             if let Some(economy) = economies.iter().find(|e| e.iso_num == iso) {
-                let distance = focus_distance(orbit.distance);
-                start_focus_with(
-                    orbit,
-                    economy.lat as f32,
-                    economy.lon as f32,
-                    distance,
-                    reduced,
-                );
+                let (lat, lon, preferred_dist) =
+                    nation_focus_target(iso, economy.lat as f32, economy.lon as f32);
+                let distance = if orbit.distance > preferred_dist {
+                    preferred_dist
+                } else {
+                    focus_distance(orbit.distance)
+                };
+                start_focus_with(orbit, lat, lon, distance, reduced);
             }
         }
     }
@@ -371,111 +429,20 @@ fn initial_map_frame(
     if map.initial_frame_set || shell.modal_open {
         return None;
     }
-
-    let safe_rect = safe_map_rect(viewport, shell)?;
-    let available = safe_rect.max - safe_rect.min;
-
-    let (y_min, y_max) = crate::map::flat_y_range();
-    let map_height = y_max - y_min;
-    if !map_height.is_finite() || map_height <= 0.0 {
-        return None;
-    }
-    // shortcut: a valid 1200x720 dual-panel area still crops at 820; raise the cap if it must fit.
-    let height = MAP_HEIGHT
-        .max(MAP_WORLD_WIDTH * MAP_FIT_MARGIN * viewport.y / available.x)
-        .max(map_height * MAP_FIT_MARGIN * viewport.y / available.y)
-        .min(MAP_MAX_HEIGHT);
-    let center = clamp_map_center_in_safe_area(
-        -safe_area_center_offset(height, viewport, safe_rect),
-        height,
-        viewport,
-        safe_rect,
-    );
-    Some(InitialMapFrame { center, height })
-}
-
-fn clamp_map_center_for_shell(
-    center: Vec2,
-    height: f32,
-    viewport: Option<Vec2>,
-    shell: &ShellPointerBlock,
-) -> Vec2 {
-    let Some(viewport) = viewport else {
-        return clamp_map_center(center, height, None);
-    };
-    let Some(safe_rect) = safe_map_rect(viewport, shell) else {
-        return clamp_map_center(center, height, logical_viewport_aspect(Some(viewport)));
-    };
-
-    clamp_map_center_in_safe_area(center, height, viewport, safe_rect)
-}
-
-fn clamp_map_center_in_safe_area(
-    center: Vec2,
-    height: f32,
-    viewport: Vec2,
-    safe_rect: UiRect,
-) -> Vec2 {
-    let safe_size = safe_rect.max - safe_rect.min;
-    let safe_visible_height = height * safe_size.y / viewport.y;
-    let safe_aspect = safe_size.x / safe_size.y;
-    let safe_offset = safe_area_center_offset(height, viewport, safe_rect);
-    let safe_center =
-        clamp_map_center(center + safe_offset, safe_visible_height, Some(safe_aspect));
-    safe_center - safe_offset
-}
-
-fn safe_area_center_offset(height: f32, viewport: Vec2, safe_rect: UiRect) -> Vec2 {
-    let safe_center = safe_rect.min + (safe_rect.max - safe_rect.min) * 0.5;
-    let viewport_center = viewport * 0.5;
-    let scale = height / viewport.y;
-    Vec2::new(
-        (safe_center.x - viewport_center.x) * scale,
-        (viewport_center.y - safe_center.y) * scale,
-    )
-}
-
-fn safe_map_rect(viewport: Vec2, shell: &ShellPointerBlock) -> Option<UiRect> {
     if !viewport.x.is_finite() || !viewport.y.is_finite() || viewport.x <= 0.0 || viewport.y <= 0.0
     {
         return None;
     }
-
-    let hud = shell.hud?;
-    let dock = shell.dock?;
-    let rail = shell.rail?;
-    let ticker = shell.ticker?;
-    if [
-        Some(hud),
-        Some(dock),
-        Some(rail),
-        Some(ticker),
-        shell.panel,
-        shell.inspector,
-    ]
-    .into_iter()
-    .flatten()
-    .any(|rect| !valid_shell_rect(rect, viewport))
-    {
+    let cap = map_max_fit_height(viewport);
+    if !cap.is_finite() || cap <= 0.0 {
         return None;
     }
-
-    let left = rail
-        .max
-        .x
-        .max(shell.panel.map_or(rail.max.x, |panel| panel.max.x))
-        .clamp(0.0, viewport.x);
-    let right = shell
-        .inspector
-        .map_or(viewport.x, |inspector| inspector.min.x)
-        .clamp(0.0, viewport.x);
-    let top = hud.max.y.clamp(0.0, viewport.y);
-    let bottom = dock.min.y.min(ticker.min.y).clamp(0.0, viewport.y);
-    let safe_rect = UiRect {
-        min: Vec2::new(left, top),
-        max: Vec2::new(right, bottom),
-    };
-    valid_shell_rect(safe_rect, viewport).then_some(safe_rect)
+    // Fill the entire computer screen edge-to-edge on first open (no floating
+    // map box surrounded by empty background), framed over Europe.
+    let height = cap.max(MAP_MIN_HEIGHT);
+    let europe = crate::map::flat_project(12.0, 44.0);
+    let center = clamp_map_center(europe, height, logical_viewport_aspect(Some(viewport)));
+    Some(InitialMapFrame { center, height })
 }
 
 fn apply_initial_map_frame(
@@ -508,18 +475,9 @@ fn logical_viewport_aspect(viewport: Option<Vec2>) -> Option<f32> {
     (aspect.is_finite() && aspect > 0.0).then_some(aspect)
 }
 
-fn valid_shell_rect(rect: UiRect, viewport: Vec2) -> bool {
-    [rect.min.x, rect.min.y, rect.max.x, rect.max.y]
-        .into_iter()
-        .all(f32::is_finite)
-        && rect.min.x >= 0.0
-        && rect.min.y >= 0.0
-        && rect.max.x <= viewport.x
-        && rect.max.y <= viewport.y
-        && rect.max.x > rect.min.x
-        && rect.max.y > rect.min.y
-}
-
+/// Natural grab-and-drag orbit: dragging mouse right rotates the front of the
+/// globe right (camera orbits left, yaw decreases); dragging mouse down pulls
+/// the globe down (camera moves north, pitch decreases).
 pub fn apply_orbit(
     yaw: f32,
     pitch: f32,
@@ -528,7 +486,7 @@ pub fn apply_orbit(
     pitch_speed: f32,
 ) -> (f32, f32) {
     let yaw = yaw - delta.x * yaw_speed;
-    let pitch = (pitch + delta.y * pitch_speed).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+    let pitch = (pitch - delta.y * pitch_speed).clamp(-PITCH_LIMIT, PITCH_LIMIT);
     (yaw, pitch)
 }
 
@@ -541,23 +499,26 @@ pub fn clamp_distance(distance: f32) -> f32 {
 }
 
 /// Clamp the flat-map center (x=lon [-180,180], y=Miller(lat) in
-/// `flat_y_range()` ≈ ±114.68) so the world cannot be panned off screen:
-/// keep a quarter of the visible half-extent of margin, i.e.
-/// x in [-180+half_w*0.25, 180-half_w*0.25] (same on y with half_h).
-/// Without a readable aspect, fall back to [-170,170]x[-100,100].
+/// `flat_y_range()` ≈ ±114.68) strictly inside the world borders so the map
+/// always covers the entire screen with zero background void outside its edges.
 pub fn clamp_map_center(center: Vec2, height: f32, aspect: Option<f32>) -> Vec2 {
     let (y_min, y_max) = crate::map::flat_y_range();
     let Some(aspect) = aspect.filter(|a| a.is_finite() && *a > 0.0) else {
         return Vec2::new(center.x.clamp(-170.0, 170.0), center.y.clamp(-100.0, 100.0));
     };
-    let half_w = height * aspect / 2.0;
-    let half_h = height / 2.0;
-    let (lo_x, hi_x) = (-180.0 + half_w * 0.25, 180.0 - half_w * 0.25);
-    let (lo_y, hi_y) = (y_min + half_h * 0.25, y_max - half_h * 0.25);
-    Vec2::new(
-        center.x.clamp(lo_x.min(hi_x), lo_x.max(hi_x)),
-        center.y.clamp(lo_y.min(hi_y), lo_y.max(hi_y)),
-    )
+    let half_w = height * aspect * 0.5;
+    let half_h = height * 0.5;
+    let x = if half_w >= 180.0 {
+        0.0
+    } else {
+        center.x.clamp(-180.0 + half_w, 180.0 - half_w)
+    };
+    let y = if half_h >= (y_max - y_min) * 0.5 {
+        (y_min + y_max) * 0.5
+    } else {
+        center.y.clamp(y_min + half_h, y_max - half_h)
+    };
+    Vec2::new(x, y)
 }
 
 /// Smoothstep easing on [0, 1]; inputs outside the range are clamped.
@@ -671,18 +632,17 @@ pub fn keyboard_pan_speed(map_height: f32, viewport_height: f32) -> f32 {
     920.0 * map_height / viewport_height.max(1.0)
 }
 
-/// New visible height for a double-click zoom step: web `min(8, zoom * 1.75)`
-/// translated to ortho height (`229.36 / zoom`, min height 40 = max zoom).
+/// New visible height for a double-click zoom step.
 pub fn zoom_in_height(height: f32) -> f32 {
-    (height / 1.75).clamp(40.0, MAP_MAX_HEIGHT)
+    (height / 1.75).clamp(MAP_MIN_HEIGHT, MAP_MAX_HEIGHT)
 }
 
-/// Max visible height that keeps the orthographic camera inside the flat-map
-/// borders: neither the vertical extent nor the width (`height * aspect`) may
-/// exceed the world rectangle. At or below this there is no black border and
-/// the camera cannot pan past the edges.
+/// Max visible height that keeps the orthographic camera strictly inside the
+/// flat-map borders: neither the vertical extent nor the width (`height * aspect`)
+/// may exceed the world rectangle. At or below this there is zero background void
+/// outside the map edges and the map fills the full viewport.
 fn map_max_fit_height(viewport: Vec2) -> f32 {
-    let aspect = viewport.x / viewport.y;
+    let aspect = (viewport.x / viewport.y.max(1.0)).max(0.1);
     let (y_min, y_max) = crate::map::flat_y_range();
     let fit_y = y_max - y_min;
     let fit_x = MAP_WORLD_WIDTH / aspect;
@@ -691,8 +651,8 @@ fn map_max_fit_height(viewport: Vec2) -> f32 {
 
 fn wheel_zoom_height(height: f32, scroll_y: f32, viewport: Vec2) -> f32 {
     let proposed = height * (1.0 - scroll_y * ZOOM_SPEED);
-    let cap = map_max_fit_height(viewport).max(40.0);
-    proposed.clamp(40.0, cap)
+    let cap = map_max_fit_height(viewport).max(MAP_MIN_HEIGHT);
+    proposed.clamp(MAP_MIN_HEIGHT, cap)
 }
 
 /// Center that keeps `world_cursor` under the same screen point after the
@@ -815,78 +775,75 @@ mod tests {
     }
 
     #[test]
-    fn map_center_clamped_to_world_with_fallback() {
-        // height 240, aspect 16/9: half_w ~= 213.3 (margin ~= 53.3), half_h 120 (margin 30)
-        // y bounds are Miller(±84°) ~= ±114.68, so y clamps to -114.68+30 ~= -84.68.
-        let (y_min, _) = crate::map::flat_y_range();
-        let got = clamp_map_center(Vec2::new(999.0, -999.0), 240.0, Some(16.0 / 9.0));
-        assert!((got.x - 126.7).abs() < 0.1, "got {got}");
-        assert!((got.y - (y_min + 30.0)).abs() < 0.1, "got {got}");
-        assert_eq!(
-            clamp_map_center(Vec2::new(999.0, -999.0), 240.0, None),
-            Vec2::new(170.0, -100.0)
+    fn start_camera_points_at_europe_and_orbit_drag_is_not_inverted() {
+        let (yaw, pitch) = yaw_pitch_for_lat_lon(START_EUROPE_LAT, START_EUROPE_LON);
+        let orbit = OrbitCamera {
+            yaw,
+            pitch,
+            distance: START_DISTANCE,
+            tween: None,
+            focus_nonce: 0,
+            selected_iso: None,
+        };
+        let dir = orbit_transform(&orbit).translation.normalize();
+        assert!(
+            dir.y > 0.5,
+            "start camera must be in northern hemisphere (Europe), got {dir}"
         );
-        assert_eq!(
-            clamp_map_center(Vec2::new(0.0, 0.0), 240.0, Some(16.0 / 9.0)),
-            Vec2::ZERO
+        // Dragging mouse DOWN (delta.y > 0) must move the camera NORTH
+        // (decreasing pitch) so the globe surface moves DOWN with the cursor.
+        let (_, pitch_after_drag_down) = apply_orbit(0.0, 0.0, Vec2::new(0.0, 20.0), 0.005, 0.005);
+        assert!(
+            pitch_after_drag_down < 0.0,
+            "dragging mouse down must decrease pitch (move camera north)"
         );
+        // Dragging mouse UP (delta.y < 0) increases pitch (moves camera south).
+        let (_, pitch_after_drag_up) = apply_orbit(0.0, 0.0, Vec2::new(0.0, -20.0), 0.005, 0.005);
+        assert!(pitch_after_drag_up > 0.0);
     }
 
     #[test]
-    fn portrait_map_reentry_clamp_uses_logical_viewport_aspect() {
-        // The newly recreated orthographic projection may still report 1:1 on this frame.
-        let viewport = Vec2::new(600.0, 1200.0);
-        let got = clamp_map_center_for_shell(
-            Vec2::new(999.0, 0.0),
-            240.0,
-            Some(viewport),
-            &ShellPointerBlock::default(),
+    fn nation_focus_targets_frame_italy_and_continental_usa() {
+        let (it_lat, it_lon, it_dist) = nation_focus_target("380", 41.9, 12.5);
+        assert!((it_lat - 42.5).abs() < 1.0 && (it_lon - 12.6).abs() < 1.0);
+        assert!(it_dist < START_DISTANCE);
+
+        let (us_lat, us_lon, us_dist) = nation_focus_target("840", 38.9, -77.0);
+        assert!(
+            us_lon < -90.0 && us_lon > -105.0,
+            "USA focus should center on continental US, got lon {us_lon}"
         );
+        assert!(us_lat > 35.0 && us_lat < 45.0);
+        assert!(us_dist > it_dist && us_dist < START_DISTANCE);
+    }
 
-        assert!((got.x - 165.0).abs() < 0.1, "got {got}");
-        assert_ne!(
-            got,
-            clamp_map_center(Vec2::new(999.0, 0.0), 240.0, Some(1.0)),
+    #[test]
+    fn map_center_clamped_strictly_inside_world_borders() {
+        let (y_min, y_max) = crate::map::flat_y_range();
+        let viewport = Vec2::new(1600.0, 900.0);
+        let aspect = viewport.x / viewport.y;
+        // At height 100, half_w = 88.89, half_h = 50 -> clamped strictly so
+        // visible frustum never extends past ±180 or [y_min, y_max].
+        let got = clamp_map_center(Vec2::new(999.0, -999.0), 100.0, Some(aspect));
+        let half_w = 100.0 * aspect * 0.5;
+        assert!((got.x - (180.0 - half_w)).abs() < 0.05, "got {got}");
+        assert!((got.y - (y_min + 50.0)).abs() < 0.05, "got {got}");
+        // At max fit height for 16:9, horizontal frustum spans [-180, 180] so x clamps to 0.
+        let cap = map_max_fit_height(viewport);
+        let at_cap = clamp_map_center(Vec2::new(999.0, 999.0), cap, Some(aspect));
+        assert!(
+            at_cap.x.abs() < 0.05,
+            "at full width x must be 0, got {at_cap}"
         );
-    }
-
-    fn shell_rect(min: Vec2, max: Vec2) -> UiRect {
-        UiRect { min, max }
-    }
-
-    fn default_shell(viewport: Vec2) -> ShellPointerBlock {
-        ShellPointerBlock {
-            hud: Some(shell_rect(
-                Vec2::new(12.0, 12.0),
-                Vec2::new(viewport.x - 12.0, 70.0),
-            )),
-            dock: Some(shell_rect(
-                Vec2::new(viewport.x - 230.0, viewport.y - 250.0),
-                Vec2::new(viewport.x - 14.0, viewport.y - 48.0),
-            )),
-            rail: Some(shell_rect(
-                Vec2::new(12.0, 70.0),
-                Vec2::new(84.0, viewport.y - 64.0),
-            )),
-            ticker: Some(shell_rect(Vec2::new(0.0, viewport.y - 36.0), viewport)),
-            ..default()
-        }
-    }
-
-    fn e5_dual_panel_shell(viewport: Vec2) -> ShellPointerBlock {
-        // Mirrors the e5 floating drawer/inspector widths and offsets in ui.rs.
-        let mut shell = default_shell(viewport);
-        let drawer_width = (viewport.x * 0.34).clamp(460.0, 540.0);
-        let inspector_width = if viewport.x < 1000.0 { 324.0 } else { 356.0 };
-        shell.panel = Some(shell_rect(
-            Vec2::new(94.0, 70.0),
-            Vec2::new(94.0 + drawer_width, viewport.y - 48.0),
-        ));
-        shell.inspector = Some(shell_rect(
-            Vec2::new(viewport.x - 14.0 - inspector_width, 70.0),
-            Vec2::new(viewport.x - 14.0, viewport.y - 148.0),
-        ));
-        shell
+        assert!(at_cap.y + cap * 0.5 <= y_max + 0.05);
+        assert_eq!(
+            clamp_map_center(Vec2::new(999.0, -999.0), 100.0, None),
+            Vec2::new(170.0, -100.0)
+        );
+        assert_eq!(
+            clamp_map_center(Vec2::new(0.0, 0.0), 100.0, Some(aspect)),
+            Vec2::ZERO
+        );
     }
 
     fn fresh_map_camera() -> MapCamera {
@@ -898,188 +855,50 @@ mod tests {
     }
 
     #[test]
-    fn initial_map_frame_centers_in_safe_area_without_optional_panels() {
-        let viewport = Vec2::new(1600.0, 900.0);
-        let frame = initial_map_frame(&fresh_map_camera(), viewport, &default_shell(viewport))
-            .expect("valid base shell");
-
-        assert!(frame.height > MAP_HEIGHT);
-        assert!(frame.center.x < 0.0, "rail shifts the safe area right");
-        assert!(frame.center.y < 0.0, "HUD and bottom shell shift it up");
+    fn initial_map_frame_fills_full_screen_without_void() {
+        for (w, h) in [
+            (1600.0, 900.0),
+            (1920.0, 1080.0),
+            (1280.0, 720.0),
+            (1200.0, 900.0),
+        ] {
+            let viewport = Vec2::new(w, h);
+            let aspect = w / h;
+            let frame =
+                initial_map_frame(&fresh_map_camera(), viewport, &ShellPointerBlock::default())
+                    .expect("valid viewport");
+            let (y_min, y_max) = crate::map::flat_y_range();
+            let half_w = frame.height * aspect * 0.5;
+            let half_h = frame.height * 0.5;
+            assert!(
+                frame.center.x - half_w >= -180.0 - 0.05 && frame.center.x + half_w <= 180.0 + 0.05,
+                "{w}x{h}: horizontal void detected ({frame:?})"
+            );
+            assert!(
+                frame.center.y - half_h >= y_min - 0.05 && frame.center.y + half_h <= y_max + 0.05,
+                "{w}x{h}: vertical void detected ({frame:?})"
+            );
+        }
     }
 
     #[test]
-    fn initial_map_frame_accounts_for_rail_and_drawer() {
-        let viewport = Vec2::new(1600.0, 900.0);
-        let default = default_shell(viewport);
-        let base = initial_map_frame(&fresh_map_camera(), viewport, &default).unwrap();
-        let mut with_drawer = default;
-        with_drawer.panel = Some(shell_rect(
-            Vec2::new(94.0, 70.0),
-            Vec2::new(634.0, viewport.y - 48.0),
-        ));
-        let drawer = initial_map_frame(&fresh_map_camera(), viewport, &with_drawer).unwrap();
-        let drawer_width_fit = MAP_WORLD_WIDTH * MAP_FIT_MARGIN * viewport.y / (viewport.x - 634.0);
-
-        assert!(drawer.center.x < base.center.x);
-        assert!(drawer.height + 0.01 >= drawer_width_fit);
-    }
-
-    #[test]
-    fn initial_map_frame_accounts_for_foreign_inspector() {
-        let viewport = Vec2::new(1600.0, 900.0);
-        let mut shell = default_shell(viewport);
-        shell.inspector = Some(shell_rect(
-            Vec2::new(viewport.x - 370.0, 70.0),
-            Vec2::new(viewport.x - 14.0, viewport.y - 148.0),
-        ));
-        let frame = initial_map_frame(&fresh_map_camera(), viewport, &shell).unwrap();
-
-        assert!(frame.center.x > 0.0, "inspector shifts the safe area left");
-    }
-
-    #[test]
-    fn initial_map_frame_fits_full_world_with_margin_beside_drawer_and_inspector() {
-        let viewport = Vec2::new(1600.0, 900.0);
-        let shell = e5_dual_panel_shell(viewport);
-        let frame = initial_map_frame(&fresh_map_camera(), viewport, &shell).unwrap();
-        let safe_rect = safe_map_rect(viewport, &shell).expect("fixture has a valid safe rect");
-        let safe_left = safe_rect.min.x;
-        let safe_right = safe_rect.max.x;
-        let safe_top = safe_rect.min.y;
-        let safe_bottom = safe_rect.max.y;
-        let required_width_fit =
-            MAP_WORLD_WIDTH * MAP_FIT_MARGIN * viewport.y / (safe_right - safe_left);
-        let (world_y_min, world_y_max) = crate::map::flat_y_range();
-        let required_height_fit =
-            (world_y_max - world_y_min) * MAP_FIT_MARGIN * viewport.y / (safe_bottom - safe_top);
-        let scale = frame.height / viewport.y;
-        let world_at_safe_left = frame.center.x + (safe_left - viewport.x * 0.5) * scale;
-        let world_at_safe_right = frame.center.x + (safe_right - viewport.x * 0.5) * scale;
-
-        assert!((safe_rect.min.x - 634.0).abs() < 0.01);
-        assert!((safe_rect.max.x - 1230.0).abs() < 0.01);
-        assert!(safe_right - safe_left > 595.0 && safe_right - safe_left < 597.0);
-        assert!(required_width_fit > 597.9 && required_width_fit < 598.1);
-        assert!(required_width_fit < MAP_MAX_HEIGHT);
-        assert!(frame.height + 0.01 >= required_width_fit.max(required_height_fit));
-        assert!(frame.height <= MAP_MAX_HEIGHT);
-        assert!(
-            MAP_MAX_HEIGHT - frame.height >= 200.0,
-            "common layout should leave useful manual zoom-out room: {}",
-            MAP_MAX_HEIGHT - frame.height
-        );
-        assert!(
-            frame.height * (safe_right - safe_left) / viewport.y
-                >= MAP_WORLD_WIDTH * MAP_FIT_MARGIN - 0.01
-        );
-        assert!(
-            world_at_safe_left <= -MAP_WORLD_WIDTH * MAP_FIT_MARGIN * 0.5 + 0.01,
-            "west edge needs the fit margin inside the safe rect: {world_at_safe_left}"
-        );
-        assert!(
-            world_at_safe_right >= MAP_WORLD_WIDTH * MAP_FIT_MARGIN * 0.5 - 0.01,
-            "east edge needs the fit margin inside the safe rect: {world_at_safe_right}"
-        );
-    }
-
-    #[test]
-    fn initial_map_frame_fits_full_world_with_margin_in_1280x720_dual_panel_layout() {
-        let viewport = Vec2::new(1280.0, 720.0);
-        let shell = e5_dual_panel_shell(viewport);
-        let safe_rect = safe_map_rect(viewport, &shell).expect("fixture has a valid safe rect");
-        let safe_size = safe_rect.max - safe_rect.min;
-        let required_width_fit = MAP_WORLD_WIDTH * MAP_FIT_MARGIN * viewport.y / safe_size.x;
-        let (world_y_min, world_y_max) = crate::map::flat_y_range();
-        let required_height_fit =
-            (world_y_max - world_y_min) * MAP_FIT_MARGIN * viewport.y / safe_size.y;
-        let frame = initial_map_frame(&fresh_map_camera(), viewport, &shell).unwrap();
-        let scale = frame.height / viewport.y;
-        let world_at_safe_left = frame.center.x + (safe_rect.min.x - viewport.x * 0.5) * scale;
-        let world_at_safe_right = frame.center.x + (safe_rect.max.x - viewport.x * 0.5) * scale;
-
-        assert!((safe_size.x - 356.0).abs() < 0.01);
-        assert!(required_width_fit > 800.0 && required_width_fit < 802.0);
-        assert!(required_width_fit < MAP_MAX_HEIGHT);
-        assert!(frame.height + 0.01 >= required_width_fit.max(required_height_fit));
-        assert!(frame.height <= MAP_MAX_HEIGHT);
-        assert!(
-            world_at_safe_left <= -MAP_WORLD_WIDTH * MAP_FIT_MARGIN * 0.5 + 0.01,
-            "west edge needs the fit margin inside the safe rect: {world_at_safe_left}"
-        );
-        assert!(
-            world_at_safe_right >= MAP_WORLD_WIDTH * MAP_FIT_MARGIN * 0.5 - 0.01,
-            "east edge needs the fit margin inside the safe rect: {world_at_safe_right}"
-        );
-    }
-
-    #[test]
-    fn initial_map_frame_documents_crop_for_smaller_valid_dual_panel_layout() {
-        let viewport = Vec2::new(1200.0, 720.0);
-        let shell = e5_dual_panel_shell(viewport);
-        let safe_rect = safe_map_rect(viewport, &shell).expect("fixture has a valid safe rect");
-        let safe_width = safe_rect.max.x - safe_rect.min.x;
-        let required_width_fit = MAP_WORLD_WIDTH * MAP_FIT_MARGIN * viewport.y / safe_width;
-        let frame = initial_map_frame(&fresh_map_camera(), viewport, &shell).unwrap();
-
-        assert!(safe_width > 0.0);
-        assert!(required_width_fit > MAP_MAX_HEIGHT);
-        assert_eq!(frame.height, MAP_MAX_HEIGHT);
-        assert!(
-            frame.height * safe_width / viewport.y < MAP_WORLD_WIDTH * MAP_FIT_MARGIN,
-            "the finite cap leaves this smaller valid safe area cropped"
-        );
-    }
-
-    #[test]
-    fn initial_map_frame_waits_for_valid_viewport_and_shell_rects() {
+    fn initial_map_frame_waits_for_valid_viewport_and_no_modal() {
         let viewport = Vec2::new(1600.0, 900.0);
         let map = fresh_map_camera();
-        let shell = default_shell(viewport);
+        let shell = ShellPointerBlock::default();
         assert!(initial_map_frame(&map, Vec2::ZERO, &shell).is_none());
         assert!(initial_map_frame(&map, Vec2::new(f32::NAN, viewport.y), &shell).is_none());
-
-        let mut invalid_shell = shell;
-        invalid_shell.panel = Some(shell_rect(
-            Vec2::new(94.0, 70.0),
-            Vec2::new(94.0, viewport.y - 48.0),
-        ));
-        assert!(initial_map_frame(&map, viewport, &invalid_shell).is_none());
-
-        let mut incomplete_shell = shell;
-        incomplete_shell.ticker = None;
-        assert!(initial_map_frame(&map, viewport, &incomplete_shell).is_none());
-
-        let mut out_of_bounds_shell = shell;
-        out_of_bounds_shell.dock = Some(shell_rect(
-            Vec2::new(viewport.x - 230.0, viewport.y - 250.0),
-            Vec2::new(viewport.x + 1.0, viewport.y - 48.0),
-        ));
-        assert!(initial_map_frame(&map, viewport, &out_of_bounds_shell).is_none());
-        let fallback_center = Vec2::new(-999.0, 999.0);
-        assert_eq!(
-            clamp_map_center_for_shell(
-                fallback_center,
-                map.height,
-                Some(viewport),
-                &out_of_bounds_shell
-            ),
-            clamp_map_center(
-                fallback_center,
-                map.height,
-                logical_viewport_aspect(Some(viewport))
-            )
-        );
-
-        let mut modal_shell = shell;
-        modal_shell.modal_open = true;
+        let modal_shell = ShellPointerBlock {
+            modal_open: true,
+            ..default()
+        };
         assert!(initial_map_frame(&map, viewport, &modal_shell).is_none());
     }
 
     #[test]
     fn initial_map_frame_does_not_overwrite_later_pan_or_zoom() {
         let viewport = Vec2::new(1600.0, 900.0);
-        let shell = default_shell(viewport);
+        let shell = ShellPointerBlock::default();
         let initial = initial_map_frame(&fresh_map_camera(), viewport, &shell).unwrap();
         let panned = initial.center + Vec2::new(12.0, -8.0);
         let zoomed = zoom_in_height(initial.height);
@@ -1088,60 +907,22 @@ mod tests {
             height: zoomed,
             initial_frame_set: true,
         };
-
         assert!(initial_map_frame(&map, viewport, &shell).is_none());
         assert_eq!(map.center, panned);
         assert_eq!(map.height, zoomed);
     }
 
     #[test]
-    fn subsequent_map_clamp_preserves_pan_in_safe_area_after_zoom() {
-        let viewport = Vec2::new(1600.0, 900.0);
-        let mut shell = default_shell(viewport);
-        shell.panel = Some(shell_rect(
-            Vec2::new(94.0, 70.0),
-            Vec2::new(634.0, viewport.y - 48.0),
-        ));
-        shell.inspector = Some(shell_rect(
-            Vec2::new(viewport.x - 370.0, 70.0),
-            Vec2::new(viewport.x - 14.0, viewport.y - 148.0),
-        ));
-        let initial = initial_map_frame(&fresh_map_camera(), viewport, &shell).unwrap();
-        let safe_rect = safe_map_rect(viewport, &shell).unwrap();
-        let zoomed_height = zoom_in_height(initial.height);
-        let panned_safe_center = Vec2::new(-80.0, 12.0);
-        let safe_offset = safe_area_center_offset(zoomed_height, viewport, safe_rect);
-        let panned_center = panned_safe_center - safe_offset;
-        let clamped =
-            clamp_map_center_for_shell(panned_center, zoomed_height, Some(viewport), &shell);
-        let clamped_safe_center = clamped + safe_offset;
-
-        assert!((clamped_safe_center - panned_safe_center).length() < 0.01);
-        assert_ne!(
-            clamped,
-            clamp_map_center(
-                panned_center,
-                zoomed_height,
-                logical_viewport_aspect(Some(viewport))
-            ),
-            "whole-viewport clamping would shift this safe-area pan"
-        );
-    }
-
-    #[test]
-    fn manual_input_before_valid_shell_rects_keeps_the_users_camera() {
+    fn manual_input_before_valid_frame_keeps_users_camera() {
         let viewport = Vec2::new(1600.0, 900.0);
         let mut map = fresh_map_camera();
-        let mut incomplete_shell = default_shell(viewport);
-        incomplete_shell.ticker = None;
-        let frame = initial_map_frame(&map, viewport, &incomplete_shell);
-
+        let frame = initial_map_frame(&map, Vec2::ZERO, &ShellPointerBlock::default());
         assert!(frame.is_none());
         assert!(!apply_initial_map_frame(&mut map, frame, true));
         assert!(map.initial_frame_set);
         assert_eq!(map.center, Vec2::ZERO);
         assert_eq!(map.height, MAP_HEIGHT);
-        assert!(initial_map_frame(&map, viewport, &default_shell(viewport)).is_none());
+        assert!(initial_map_frame(&map, viewport, &ShellPointerBlock::default()).is_none());
     }
 
     #[test]
@@ -1240,24 +1021,15 @@ mod tests {
             zoom_keep_world(center, world_cursor, 0.0, new_height),
             center
         );
-        // Double-click: zoom * 1.75, clamped to the 40..820 height range.
-        assert!((zoom_in_height(240.0) - 240.0 / 1.75).abs() < 1e-4);
-        assert_eq!(zoom_in_height(40.0), 40.0);
-        assert_eq!(zoom_in_height(300.0), 300.0 / 1.75);
-        assert_eq!(zoom_in_height(0.0), 40.0);
+        // Double-click: zoom * 1.75, clamped to MAP_MIN_HEIGHT..=MAP_MAX_HEIGHT.
+        assert!((zoom_in_height(200.0) - 200.0 / 1.75).abs() < 1e-4);
+        assert_eq!(zoom_in_height(MAP_MIN_HEIGHT), MAP_MIN_HEIGHT);
+        assert_eq!(zoom_in_height(0.0), MAP_MIN_HEIGHT);
 
         let viewport = Vec2::new(1600.0, 900.0);
-        let shell = e5_dual_panel_shell(viewport);
-        let initial_fit = initial_map_frame(&fresh_map_camera(), viewport, &shell)
-            .expect("common dual-panel layout should fit")
-            .height;
         let cap = map_max_fit_height(viewport);
-        // Start below the cap so a wheel step has room to zoom out toward
-        // (but never past) the map-border cap.
-        let start = (cap * 0.5).max(40.0);
+        let start = (cap * 0.5).max(MAP_MIN_HEIGHT);
         let zoomed_out = wheel_zoom_height(start, -1.0, viewport);
-        assert!(initial_fit > 340.0);
-        assert!(MAP_MAX_HEIGHT - initial_fit >= 200.0);
         assert!(
             zoomed_out > start,
             "one manual wheel step should still zoom out"
@@ -1266,7 +1038,6 @@ mod tests {
             zoomed_out <= cap + 1e-4,
             "zoom out must not exceed map-border cap ({cap})"
         );
-        assert!(zoomed_out < MAP_MAX_HEIGHT);
     }
 
     #[test]
@@ -1278,7 +1049,7 @@ mod tests {
         assert!(zoomed_out.is_finite());
         assert_eq!(zoomed_out, map_max_fit_height(viewport));
         assert!(zoomed_in.is_finite());
-        assert_eq!(zoomed_in, 40.0);
+        assert_eq!(zoomed_in, MAP_MIN_HEIGHT);
     }
 
     #[test]

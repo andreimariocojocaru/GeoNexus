@@ -15,15 +15,13 @@ use crate::{
 
 pub struct MapPlugin;
 
-/// Flat border ribbon: half-width in degrees (full 0.44°), at z just above
-/// the flat nations (z=0; sea -0.02, graticule -0.01, so +0.005 matches the
-/// existing layer step).
-const FLAT_BORDER_HALF_WIDTH: f32 = 0.22;
+/// Flat border ribbon: sleek, crisp half-width in degrees (full 0.18°, down
+/// from chunky 0.44°), at z just above the flat nations.
+const FLAT_BORDER_HALF_WIDTH: f32 = 0.09;
 const FLAT_BORDER_Z: f32 = 0.005;
-/// Regional (admin-1 province) border ribbon: half-width in degrees (full
-/// 0.06°, web `getRegionalBordersCanvas` 0.72px at 4096px/360°), below the
+/// Regional (admin-1 province) border ribbon: fine hairlines below the
 /// country border layer.
-const REGION_BORDER_HALF_WIDTH: f32 = 0.03;
+const REGION_BORDER_HALF_WIDTH: f32 = 0.022;
 const REGION_BORDER_Z: f32 = 0.0025;
 
 /// Miller cylindrical projection, parity with the web HOI4 map
@@ -53,6 +51,7 @@ pub(crate) fn flat_y_range() -> (f32, f32) {
 /// the UI when zoomed into the flat map. Loaded from the same HOI4 asset
 /// the web map uses (`src/data/admin1.json`, copied to `native/assets/`).
 #[derive(Resource, Default)]
+#[allow(dead_code)]
 pub(crate) struct ProvinceLabels {
     pub anchors: Vec<(String, f32, f32, f64)>,
 }
@@ -154,6 +153,7 @@ fn spawn_map(
     commands.insert_resource(ProvinceLabels {
         anchors: provinces.iter().map(province_anchor).collect(),
     });
+    commands.insert_resource(crate::cities::WorldCities::build(&provinces));
     let region_segments = province_border_segments(&provinces);
     // Spatial hit-test index (web `provinceLoader.ts` parity): own rings
     // are moved into the index; borders/anchors above only borrow them.
@@ -169,8 +169,8 @@ fn spawn_map(
                 REGION_BORDER_HALF_WIDTH,
             ))),
             MeshMaterial3d(materials.add(StandardMaterial {
-                // Web `getRegionalBordersCanvas`: rgba(16, 20, 26, 0.54).
-                base_color: Color::srgba(16.0 / 255.0, 20.0 / 255.0, 26.0 / 255.0, 0.54),
+                // Subtle regional boundaries so national borders stand out cleanly.
+                base_color: Color::srgba(24.0 / 255.0, 26.0 / 255.0, 30.0 / 255.0, 0.30),
                 metallic: 0.0,
                 unlit: true,
                 alpha_mode: AlphaMode::Blend,
@@ -189,8 +189,8 @@ fn spawn_map(
             Pickable::IGNORE,
             Mesh3d(meshes.add(flat_borders_mesh(&border_segments, FLAT_BORDER_Z))),
             MeshMaterial3d(materials.add(StandardMaterial {
-                // #13171d at 0.78 alpha, same as the globe borders.
-                base_color: Color::srgba(19.0 / 255.0, 23.0 / 255.0, 29.0 / 255.0, 0.78),
+                // Warm dark charcoal-bronze country borders, crisp and defined.
+                base_color: Color::srgba(24.0 / 255.0, 22.0 / 255.0, 20.0 / 255.0, 0.72),
                 metallic: 0.0,
                 unlit: true,
                 alpha_mode: AlphaMode::Blend,
@@ -303,7 +303,7 @@ fn clip_polygon_x(poly: &[(f64, f64)], lo: f64, hi: f64) -> Vec<(f64, f64)> {
 
 /// Clip an unwrapped (lon, lat) segment to each strip; returns projected
 /// pieces as (offset_lon_a, lat_a, offset_lon_b, lat_b) in flat coords.
-fn clipped_segment_pieces(a: (f64, f64), b: (f64, f64)) -> Vec<(Vec2, Vec2)> {
+pub(crate) fn clipped_segment_pieces(a: (f64, f64), b: (f64, f64)) -> Vec<(Vec2, Vec2)> {
     let mut pieces = Vec::new();
     for &(lo, hi, offset) in &LON_STRIPS {
         let (mut ta, mut tb) = (0.0f64, 1.0f64);
@@ -630,8 +630,12 @@ pub(crate) fn province_contains(province: &ProvinceShape, lon: f64, lat: f64) ->
     false
 }
 
-/// Find the admin-1 province containing `(lon, lat)` (grid + bbox + rings).
-pub(crate) fn find_province(index: &ProvinceIndex, lon: f64, lat: f64) -> Option<&ProvinceShape> {
+/// Find the admin-1 province and its index containing `(lon, lat)` (grid + bbox + rings).
+pub(crate) fn find_province_with_index(
+    index: &ProvinceIndex,
+    lon: f64,
+    lat: f64,
+) -> Option<(usize, &ProvinceShape)> {
     if !lon.is_finite() || !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
         return None;
     }
@@ -642,9 +646,16 @@ pub(crate) fn find_province(index: &ProvinceIndex, lon: f64, lat: f64) -> Option
         .clamp(0, PROVINCE_GRID_ROWS as isize - 1) as usize;
     let cell = index.grid.get(row * PROVINCE_GRID_COLS + col)?;
     cell.iter().find_map(|&idx| {
-        let province = index.provinces.get(idx as usize)?;
-        province_contains(province, norm, lat).then_some(province)
+        let i = idx as usize;
+        let province = index.provinces.get(i)?;
+        province_contains(province, norm, lat).then_some((i, province))
     })
+}
+
+/// Find the admin-1 province containing `(lon, lat)` (grid + bbox + rings).
+#[allow(dead_code)]
+pub(crate) fn find_province(index: &ProvinceIndex, lon: f64, lat: f64) -> Option<&ProvinceShape> {
+    find_province_with_index(index, lon, lat).map(|(_, province)| province)
 }
 
 /// Sequential longitude unwrap (same rule as `countries.rs::unwrapped_ring`).

@@ -6,7 +6,7 @@ use crate::camera::MapCamera;
 use crate::countries::{Nation, NationPaint};
 use crate::game::{MapView, PlayPhase};
 use crate::globe::{PlantMarker, PlantMarkerInfo};
-use crate::map::{find_province, inverse_miller_y, wrap_lon, ProvinceIndex};
+use crate::map::{inverse_miller_y, wrap_lon, ProvinceIndex};
 
 /// Web `cam.zoom >= 1.35` mapped to the native orthographic height
 /// (`229.36 / 1.35 ≈ 170`, see `map::flat_y_range`).
@@ -63,6 +63,7 @@ impl HoveredPlantMarker {
 pub struct NationFocus {
     pub hovered: Option<String>,
     pub hovered_province: Option<String>,
+    pub hovered_province_index: Option<usize>,
     pub selected: Option<String>,
 }
 
@@ -133,6 +134,7 @@ pub struct Ocean;
 pub fn clear_map_hover(focus: &mut NationFocus) {
     focus.hovered = None;
     focus.hovered_province = None;
+    focus.hovered_province_index = None;
 }
 
 fn track_drag_distance(
@@ -209,6 +211,7 @@ fn on_nation_over(
     if let Ok(nation) = nations.get(over.entity) {
         if focus.hovered.as_deref() != Some(nation.iso_num.as_str()) {
             focus.hovered_province = None;
+            focus.hovered_province_index = None;
         }
         focus.hovered = Some(nation.iso_num.clone());
     }
@@ -298,15 +301,18 @@ fn update_hovered_province(
                 .viewport_to_world_2d(cam_transform, cursor)
                 .ok()
                 .and_then(cursor_world_to_lon_lat)
-                .and_then(|(lon, lat)| find_province(index, lon, lat))
-                .map(|province| province.name.clone()),
+                .and_then(|(lon, lat)| crate::map::find_province_with_index(index, lon, lat))
+                .map(|(idx, province)| (idx, province.name.clone())),
             _ => None,
         }
     } else {
         None
     };
-    if focus.hovered_province != hit {
-        focus.hovered_province = hit;
+    let next_index = hit.as_ref().map(|(idx, _)| *idx);
+    let next_name = hit.map(|(_, name)| name);
+    if focus.hovered_province != next_name || focus.hovered_province_index != next_index {
+        focus.hovered_province = next_name;
+        focus.hovered_province_index = next_index;
     }
 }
 
@@ -315,6 +321,7 @@ fn on_nation_out(out: On<PointerOut>, nations: Query<&Nation>, mut focus: ResMut
         if focus.hovered.as_deref() == Some(nation.iso_num.as_str()) {
             focus.hovered = None;
             focus.hovered_province = None;
+            focus.hovered_province_index = None;
         }
     }
 }
@@ -326,10 +333,14 @@ fn on_nation_click(
     nations: Query<&Nation>,
     egui: Res<EguiWantsInput>,
     block: Res<ShellPointerBlock>,
+    placement: Option<Res<crate::ui::PlantPlacementState>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut focus: ResMut<NationFocus>,
     mut sfx: ResMut<SfxRequests>,
 ) {
+    if placement.is_some_and(|p| p.pending_kind.is_some()) {
+        return;
+    }
     if shell_blocks_pointer(&egui, &block, windows.iter().next())
         || click.button != PointerButton::Primary
         || !is_click(drag.pixels)
@@ -346,15 +357,20 @@ fn on_nation_click(
     info!("Selected {} ({})", nation.name, nation.iso_num);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn clear_selection_on_ocean_click(
     click: On<PointerClick>,
     drag: Res<DragDistance>,
     oceans: Query<&Ocean>,
     egui: Res<EguiWantsInput>,
     block: Res<ShellPointerBlock>,
+    placement: Option<Res<crate::ui::PlantPlacementState>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut focus: ResMut<NationFocus>,
 ) {
+    if placement.is_some_and(|p| p.pending_kind.is_some()) {
+        return;
+    }
     if shell_blocks_pointer(&egui, &block, windows.iter().next())
         || click.button != PointerButton::Primary
         || !is_click(drag.pixels)
@@ -364,6 +380,7 @@ fn clear_selection_on_ocean_click(
     if oceans.get(click.entity).is_ok() {
         focus.selected = None;
         focus.hovered_province = None;
+        focus.hovered_province_index = None;
     }
 }
 
@@ -474,11 +491,13 @@ mod tests {
         let mut focus = NationFocus {
             hovered: Some("276".into()),
             hovered_province: Some("Bayern".into()),
+            hovered_province_index: Some(42),
             selected: Some("380".into()),
         };
         clear_map_hover(&mut focus);
         assert_eq!(focus.hovered, None);
         assert_eq!(focus.hovered_province, None);
+        assert_eq!(focus.hovered_province_index, None);
         assert_eq!(focus.selected.as_deref(), Some("380"));
     }
 

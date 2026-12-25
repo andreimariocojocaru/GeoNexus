@@ -293,6 +293,7 @@ pub const HUD_BORDER: Color32 = Color32::from_rgba_unmultiplied_const(196, 174, 
 /// Map legend label #d8d2c3 (`.map-legend` inline label).
 pub const MAP_LEGEND_LABEL: Color32 = Color32::from_rgb(0xd8, 0xd2, 0xc3);
 /// Province labels: attenuated secondary text, visually below nation labels.
+#[allow(dead_code)]
 pub const MAP_LABEL_PROVINCE: Color32 = Color32::from_rgba_unmultiplied_const(180, 191, 203, 168);
 /// Drawer header surface rgba(25,31,39,0.85) (`.drawer-header`).
 pub const DRAWER_HEADER_BG: Color32 = Color32::from_rgba_unmultiplied_const(25, 31, 39, 217);

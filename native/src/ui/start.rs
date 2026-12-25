@@ -42,7 +42,15 @@ pub(crate) fn nation_pick_card(
         egui::Stroke::new(1.0, border),
         egui::StrokeKind::Inside,
     );
-    let max_text_w = (width - 20.0).max(30.0);
+    let flag_h = 18.0;
+    let flag_w = flag_h * 1.5;
+    let flag_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 9.0, rect.center().y - flag_h * 0.5),
+        egui::vec2(flag_w, flag_h),
+    );
+    crate::flags::paint_flag(&painter, flag_rect, &brief.iso_num);
+    let text_x = flag_rect.right() + 8.0;
+    let max_text_w = (rect.right() - text_x - 8.0).max(30.0);
     let name_galley = truncate_galley(ui, &brief.name, 12.5, theme::TEXT_PRIMARY, max_text_w);
     let meta = crate::economy::format_billions(brief.gdp_b);
     let meta_galley = ui.painter().layout_no_wrap(
@@ -51,12 +59,12 @@ pub(crate) fn nation_pick_card(
         theme::TEXT_SECONDARY,
     );
     painter.galley(
-        egui::pos2(rect.left() + 10.0, rect.top() + 8.0),
+        egui::pos2(text_x, rect.top() + 8.0),
         name_galley,
         theme::TEXT_PRIMARY,
     );
     painter.galley(
-        egui::pos2(rect.left() + 10.0, rect.top() + 25.0),
+        egui::pos2(text_x, rect.top() + 25.0),
         meta_galley,
         theme::TEXT_SECONDARY,
     );
@@ -350,6 +358,8 @@ pub(crate) fn draw_start_dossier(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                crate::flags::draw_flag(ui, &economy.iso_num, 26.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(
@@ -515,31 +525,15 @@ pub(crate) fn draw_start_main_panel(
     sfx: &mut SfxRequests,
     menu: &mut StartMenuState,
     app_exit: &mut MessageWriter<AppExit>,
-) {
+) -> egui::Rect {
     let viewport = ctx.viewport_rect();
-    egui::Area::new(egui::Id::new("start-main-scrim"))
-        .order(egui::Order::Middle)
-        .fixed_pos(viewport.min)
-        .interactable(false)
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(viewport.size(), egui::Sense::hover());
-            crate::theme::paint_horizontal_stops(
-                ui.painter(),
-                rect,
-                egui::CornerRadius::ZERO,
-                &[
-                    (0.0, egui::Color32::from_rgba_unmultiplied(11, 15, 20, 230)),
-                    (0.36, egui::Color32::from_rgba_unmultiplied(14, 19, 25, 168)),
-                    (0.68, egui::Color32::from_rgba_unmultiplied(14, 19, 25, 0)),
-                    (1.0, egui::Color32::from_rgba_unmultiplied(14, 19, 25, 0)),
-                ],
-            );
-        });
-    let pad_x = (viewport.width() * 0.045).clamp(20.0, 56.0);
-    let panel_w = (viewport.width() - 32.0).clamp(280.0, 436.0);
+    // Keep the menu floating cleanly inside the live map/globe viewport
+    // without covering Europe with a dark full-screen scrim.
+    let pad_x = (viewport.width() * 0.025).clamp(16.0, 32.0);
+    let panel_w = (viewport.width() - 32.0).clamp(280.0, 412.0);
     let latest_hint = latest_save_hint(overlay);
     let saves_count = overlay.save_slots.len();
-    egui::Area::new(egui::Id::new("start-main-panel"))
+    let area = egui::Area::new(egui::Id::new("start-main-panel"))
         .order(egui::Order::Middle)
         .anchor(egui::Align2::LEFT_CENTER, [pad_x, 0.0])
         .show(ctx, |ui| {
@@ -851,12 +845,14 @@ pub(crate) fn draw_start_main_panel(
                     );
                 });
         });
+    area.response.rect
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_start_new_game(
     ctx: &egui::Context,
     focus: &mut NationFocus,
+    camera_focus: &mut CameraFocus,
     phase: &mut PlayPhase,
     view: &mut MapView,
     clock: &mut GameClock,
@@ -875,34 +871,28 @@ pub(crate) fn draw_start_new_game(
     settings: &mut GameSettings,
     sfx: &mut SfxRequests,
     app_exit: &mut MessageWriter<AppExit>,
-) {
+) -> egui::Rect {
     let viewport = ctx.viewport_rect();
-    let panel_w = viewport.width().clamp(300.0, 476.0);
-    egui::Area::new(egui::Id::new("start-newgame-panel"))
+    let pad = 16.0;
+    let panel_w = (viewport.width() - pad * 2.0).clamp(300.0, 464.0);
+    let panel_h = (viewport.height() - pad * 2.0).max(320.0);
+    let area = egui::Area::new(egui::Id::new("start-newgame-panel"))
         .order(egui::Order::Middle)
-        .fixed_pos(viewport.min)
+        .fixed_pos(egui::pos2(viewport.min.x + pad, viewport.min.y + pad))
         .show(ctx, |ui| {
-            ui.set_width(panel_w);
-            // The panel scrolls: give the auto-sized Area the full viewport
-            // height so the inner ScrollArea does not lock to a tiny initial
-            // available height from the Area sizing pass.
-            ui.set_max_height(viewport.height());
-            let bg_rect =
-                egui::Rect::from_min_size(viewport.min, egui::vec2(panel_w, viewport.height()));
-            crate::theme::paint_horizontal_stops(
-                ui.painter(),
-                bg_rect,
-                egui::CornerRadius::ZERO,
-                &[
-                    (0.0, egui::Color32::from_rgba_unmultiplied(14, 18, 22, 247)),
-                    (0.88, egui::Color32::from_rgba_unmultiplied(18, 22, 27, 237)),
-                    (1.0, egui::Color32::from_rgba_unmultiplied(18, 22, 27, 0)),
-                ],
-            );
-            egui::ScrollArea::vertical()
-                .id_salt("start-newgame-scroll")
-                .max_height(viewport.height())
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(16, 21, 27, 238))
+                .stroke(egui::Stroke::new(1.0, theme::BORDER_STRONG))
+                .corner_radius(egui::CornerRadius::same(theme::RADIUS_XL))
+                .shadow(theme::shadow_glass())
+                .inner_margin(egui::Margin::same(0))
                 .show(ui, |ui| {
+                    ui.set_width(panel_w);
+                    ui.set_max_height(panel_h);
+                    egui::ScrollArea::vertical()
+                        .id_salt("start-newgame-scroll")
+                        .max_height(panel_h)
+                        .show(ui, |ui| {
                     egui::Frame::new()
                         .inner_margin(egui::Margin {
                             left: 22,
@@ -1016,7 +1006,20 @@ pub(crate) fn draw_start_new_game(
                                 });
                             if let Some(iso) = chosen_nation {
                                 sfx.play(SfxKind::NationSelect);
-                                focus.selected = Some(iso);
+                                focus.selected = Some(iso.clone());
+                                if let Some((_, econ)) =
+                                    economies.iter().find(|(nation, _)| nation.iso_num == iso)
+                                {
+                                    let (lat, lon, dist) = crate::camera::nation_focus_target(
+                                        &iso,
+                                        econ.lat as f32,
+                                        econ.lon as f32,
+                                    );
+                                    camera_focus.lat = lat;
+                                    camera_focus.lon = lon;
+                                    camera_focus.distance = dist;
+                                    camera_focus.nonce = camera_focus.nonce.wrapping_add(1).max(1);
+                                }
                             }
                             let picked = focus.selected.clone();
                             match picked.as_deref() {
@@ -1269,13 +1272,16 @@ pub(crate) fn draw_start_new_game(
                             }
                         });
                 });
+            });
         });
+    area.response.rect
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_menu(
     ctx: &egui::Context,
     focus: &mut NationFocus,
+    camera_focus: &mut CameraFocus,
     phase: &mut PlayPhase,
     view: &mut MapView,
     clock: &mut GameClock,
@@ -1294,34 +1300,31 @@ pub(crate) fn draw_menu(
     settings: &mut GameSettings,
     sfx: &mut SfxRequests,
     app_exit: &mut MessageWriter<AppExit>,
-) {
+) -> egui::Rect {
     match menu.view {
-        StartMenuView::Main => {
-            draw_start_main_panel(ctx, overlay, settings, sfx, menu, app_exit);
-        }
-        StartMenuView::NewGame => {
-            draw_start_new_game(
-                ctx,
-                focus,
-                phase,
-                view,
-                clock,
-                time_speed,
-                world,
-                economies,
-                notice,
-                news,
-                menu,
-                politics_ui,
-                economy_ui,
-                world_ui,
-                tab,
-                inspector_tab,
-                overlay,
-                settings,
-                sfx,
-                app_exit,
-            );
-        }
+        StartMenuView::Main => draw_start_main_panel(ctx, overlay, settings, sfx, menu, app_exit),
+        StartMenuView::NewGame => draw_start_new_game(
+            ctx,
+            focus,
+            camera_focus,
+            phase,
+            view,
+            clock,
+            time_speed,
+            world,
+            economies,
+            notice,
+            news,
+            menu,
+            politics_ui,
+            economy_ui,
+            world_ui,
+            tab,
+            inspector_tab,
+            overlay,
+            settings,
+            sfx,
+            app_exit,
+        ),
     }
 }

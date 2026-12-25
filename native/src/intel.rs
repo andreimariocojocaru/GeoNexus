@@ -524,6 +524,58 @@ impl Agency {
     pub fn dossier(&self, target: &str) -> f64 {
         self.dossiers.get(target).copied().unwrap_or(0.0)
     }
+
+    /// Read-only intelligence summary for a specific foreign target (#55).
+    pub fn target_summary(&self, target: &str) -> TargetIntelSummary {
+        let net = self.networks.get(target);
+        let active_ops = self
+            .operations
+            .iter()
+            .filter(|op| op.target == target)
+            .count();
+        TargetIntelSummary {
+            has_network: net.is_some(),
+            infiltration_pct: net.map_or(0.0, |n| n.infiltration),
+            cover_pct: net.map_or(0.0, |n| n.cover),
+            compromised: net.is_some_and(|n| n.compromised),
+            dossier_pct: self.dossier(target),
+            active_ops,
+        }
+    }
+
+    /// All foreign targets with an active network or non-zero dossier, sorted by ISO.
+    pub fn active_network_targets(&self) -> Vec<(String, TargetIntelSummary)> {
+        let mut keys: Vec<String> = self
+            .networks
+            .keys()
+            .chain(
+                self.dossiers
+                    .iter()
+                    .filter(|(_, &v)| v > 0.0)
+                    .map(|(k, _)| k),
+            )
+            .cloned()
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys.into_iter()
+            .map(|iso| {
+                let summary = self.target_summary(&iso);
+                (iso, summary)
+            })
+            .collect()
+    }
+}
+
+/// Read-only intelligence summary for one foreign nation (#55).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TargetIntelSummary {
+    pub has_network: bool,
+    pub infiltration_pct: f64,
+    pub cover_pct: f64,
+    pub compromised: bool,
+    pub dossier_pct: f64,
+    pub active_ops: usize,
 }
 
 #[cfg(test)]
