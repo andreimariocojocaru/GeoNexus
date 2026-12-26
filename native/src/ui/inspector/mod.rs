@@ -40,7 +40,7 @@ pub(crate) fn themed_tooltip(
     }
 }
 
-/// Overview stat tile (Frame BG_CARD, subtle border, 9.5 label, 12.5 bold value).
+/// Overview stat tile (Frame BG_CARD, subtle border, 11.5 label, 15.0 bold value).
 pub(crate) fn inspector_stat_tile(
     ui: &mut egui::Ui,
     width: f32,
@@ -48,7 +48,7 @@ pub(crate) fn inspector_stat_tile(
     value: &str,
     value_color: egui::Color32,
 ) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 46.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 54.0), egui::Sense::hover());
     let painter = ui.painter();
     painter.rect(
         rect,
@@ -62,7 +62,7 @@ pub(crate) fn inspector_stat_tile(
         &label.to_uppercase(),
         0.0,
         egui::TextFormat {
-            font_id: egui::FontId::proportional(9.5),
+            font_id: theme::font_ui_bold(ui.ctx(), 11.0),
             color: theme::TEXT_MUTED,
             extra_letter_spacing: 0.5,
             ..Default::default()
@@ -70,15 +70,15 @@ pub(crate) fn inspector_stat_tile(
     );
     let label_galley = painter.layout_job(job);
     painter.galley(
-        egui::pos2(rect.left() + 9.0, rect.top() + 7.0),
+        egui::pos2(rect.left() + 10.0, rect.top() + 7.0),
         label_galley,
         theme::TEXT_MUTED,
     );
     painter.text(
-        egui::pos2(rect.left() + 9.0, rect.top() + 23.0),
+        egui::pos2(rect.left() + 10.0, rect.top() + 26.0),
         egui::Align2::LEFT_TOP,
         value,
-        egui::FontId::proportional(12.5),
+        theme::font_ui_bold(ui.ctx(), 15.0),
         value_color,
     );
 }

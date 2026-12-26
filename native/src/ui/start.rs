@@ -440,16 +440,22 @@ pub(crate) fn draw_start_dossier(
                 );
                 ui.add_space(9.0);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    draw_politician_portrait(ui, head, 46.0);
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    draw_politician_portrait_in_roster(
+                        ui,
+                        head,
+                        &economy.politicians,
+                        Some(&economy.iso_num),
+                        82.0,
+                    );
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.spacing_mut().item_spacing.y = 3.0;
                         let mut role_job = egui::text::LayoutJob::default();
                         role_job.append(
                             &head.role_title.to_uppercase(),
                             0.0,
                             egui::TextFormat {
-                                font_id: egui::FontId::proportional(9.5),
+                                font_id: theme::font_ui_bold(ui.ctx(), 12.0),
                                 color: theme::ACCENT_BRASS,
                                 extra_letter_spacing: 0.57,
                                 ..Default::default()
@@ -462,13 +468,13 @@ pub(crate) fn draw_start_dossier(
                             &[
                                 (
                                     &format!("{} ", head.full_name()),
-                                    13.5,
+                                    17.0,
                                     theme::TEXT_PRIMARY,
                                     0.0,
                                 ),
                                 (
                                     &format!("({} anni)", head.age),
-                                    11.0,
+                                    13.0,
                                     theme::TEXT_MUTED,
                                     0.0,
                                 ),
@@ -478,12 +484,15 @@ pub(crate) fn draw_start_dossier(
                         let ideology = truncate_galley(
                             ui,
                             &head.ideology_label,
-                            10.5,
-                            theme::TEXT_MUTED,
+                            13.0,
+                            theme::TEXT_SECONDARY,
                             wrap,
                         );
-                        ui.painter()
-                            .galley(ui.cursor().min, ideology.clone(), theme::TEXT_MUTED);
+                        ui.painter().galley(
+                            ui.cursor().min,
+                            ideology.clone(),
+                            theme::TEXT_SECONDARY,
+                        );
                         ui.allocate_exact_size(ideology.size(), egui::Sense::hover());
                     });
                 });
@@ -497,8 +506,7 @@ pub(crate) fn draw_start_dossier(
                     } else {
                         "PROGRAMMA DI OPPOSIZIONE · 3 OBIETTIVI"
                     })
-                    .size(9.5)
-                    .strong()
+                    .font(theme::font_ui_bold(ui.ctx(), 12.0))
                     .color(theme::ACCENT_BRASS),
                 );
                 for promise in &promises {
@@ -508,7 +516,7 @@ pub(crate) fn draw_start_dossier(
                                 "• {}: {}",
                                 promise.title, promise.summary
                             ))
-                            .size(10.5)
+                            .size(12.5)
                             .color(theme::TEXT_SECONDARY),
                         )
                         .wrap(),

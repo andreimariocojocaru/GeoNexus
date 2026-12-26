@@ -483,13 +483,13 @@ fn switch_map_view_clears_hover_but_keeps_selection() {
 
 #[test]
 fn floating_shell_geometry_matches_web_clamps_and_offsets() {
-    assert_eq!(drawer_width(1000.0), 500.0);
-    assert!((drawer_width(1400.0) - 532.0).abs() < 0.01);
-    assert_eq!(drawer_width(1600.0), 600.0);
-    assert_eq!(drawer_width(1920.0), 600.0);
-    assert_eq!(inspector_width(900.0), 324.0);
-    assert_eq!(inspector_width(1000.0), 356.0);
-    assert_eq!(inspector_width(1920.0), 356.0);
+    assert_eq!(drawer_width(1000.0), 540.0);
+    assert!((drawer_width(1400.0) - 560.0).abs() < 0.01);
+    assert_eq!(drawer_width(1600.0), 640.0);
+    assert_eq!(drawer_width(1920.0), 660.0);
+    assert_eq!(inspector_width(900.0), 348.0);
+    assert_eq!(inspector_width(1000.0), 400.0);
+    assert_eq!(inspector_width(1920.0), 400.0);
     assert_eq!(rail_area_offset(), [12.0, 78.0]);
     assert_eq!(drawer_area_offset(), [118.0, 78.0]);
     assert_eq!(dock_area_offset(), [-14.0, -48.0]);

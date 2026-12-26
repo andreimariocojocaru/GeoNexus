@@ -50,10 +50,11 @@ pub(crate) const DRAWER_HEADER_HEIGHT: f32 = 54.0;
 pub(crate) const DRAWER_FOOTER_ROW_HEIGHT: f32 = 30.0;
 pub(crate) const DRAWER_FOOTER_PAD_Y: f32 = 10.0;
 
-/// Expanded command drawer width: `clamp(500px, 38vw, 600px)` so larger bold
-/// typography, Economy analytics, Energy regional grids and War/Intel art breathe.
+/// Expanded command drawer width: `clamp(540px, 40vw, 660px)` so enlarged HD
+/// cabinet portraits, larger bold typography, Economy analytics, and Energy
+/// regional grids breathe comfortably.
 pub(crate) fn drawer_width(viewport_width: f32) -> f32 {
-    (viewport_width * 0.38).clamp(500.0, 600.0)
+    (viewport_width * 0.40).clamp(540.0, 660.0)
 }
 
 /// Web `.command-drawer` height: top HUD+12 to bottom ticker+12.
@@ -82,12 +83,12 @@ pub(crate) fn rail_max_height(viewport_height: f32) -> f32 {
     (viewport_height - RAIL_TOP - DOCK_BOTTOM - 16.0).max(120.0)
 }
 
-/// `.foreign-inspector` width: 356px, narrowed to 324px under 1000px.
+/// `.foreign-inspector` width: 400px, narrowed to 348px under 1000px.
 pub(crate) fn inspector_width(viewport_width: f32) -> f32 {
     if viewport_width < 1000.0 {
-        324.0
+        348.0
     } else {
-        356.0
+        400.0
     }
 }
 
