@@ -50,10 +50,11 @@ pub(crate) const DRAWER_HEADER_HEIGHT: f32 = 54.0;
 pub(crate) const DRAWER_FOOTER_ROW_HEIGHT: f32 = 30.0;
 pub(crate) const DRAWER_FOOTER_PAD_Y: f32 = 10.0;
 
-/// Expanded command drawer width: `clamp(500px, 38vw, 600px)` so larger bold
-/// typography, Economy analytics, Energy regional grids and War/Intel art breathe.
+/// Expanded command drawer width: `clamp(540px, 40vw, 660px)` so enlarged HD
+/// cabinet portraits, larger bold typography, Economy analytics, and Energy
+/// regional grids breathe comfortably.
 pub(crate) fn drawer_width(viewport_width: f32) -> f32 {
-    (viewport_width * 0.38).clamp(500.0, 600.0)
+    (viewport_width * 0.40).clamp(540.0, 660.0)
 }
 
 /// Web `.command-drawer` height: top HUD+12 to bottom ticker+12.
@@ -82,12 +83,12 @@ pub(crate) fn rail_max_height(viewport_height: f32) -> f32 {
     (viewport_height - RAIL_TOP - DOCK_BOTTOM - 16.0).max(120.0)
 }
 
-/// `.foreign-inspector` width: 356px, narrowed to 324px under 1000px.
+/// `.foreign-inspector` width: 400px, narrowed to 348px under 1000px.
 pub(crate) fn inspector_width(viewport_width: f32) -> f32 {
     if viewport_width < 1000.0 {
-        324.0
+        348.0
     } else {
-        356.0
+        400.0
     }
 }
 
@@ -542,10 +543,41 @@ pub(crate) fn draw_nation_panel(
             (world_ui.hovered_hud_kpi, world_ui.hud_chip_anchor, &player)
         {
             if !modal_blocks_hud {
-                let nations = nation_slice(&economies);
-                let breakdowns = crate::economy::compute_nation_breakdowns(
-                    economy, &nations, &world.2, &world.4, clock.day,
+                // Cache KPI breakdowns per (day, player_iso, gdp_bits, balance_bits)
+                // so hovering a HUD chip does NOT deep-clone all 173 nations every frame.
+                let cache_id = egui::Id::new("geonexus_hud_breakdown_cache");
+                let sig = (
+                    clock.day,
+                    economy.iso_num.clone(),
+                    economy.gdp_b.to_bits(),
+                    economy.monthly_balance_b.to_bits(),
+                    economy.energy_reserve_ratio.to_bits(),
+                    economy.approval_pct.to_bits(),
                 );
+                let breakdowns = if let Some((prev_sig, cached)) = ctx.data(|d| {
+                    d.get_temp::<(
+                        (u32, String, u64, u64, u64, u64),
+                        crate::economy::NationKpiBreakdowns,
+                    )>(cache_id)
+                }) {
+                    if prev_sig == sig {
+                        cached
+                    } else {
+                        let nations = nation_slice(&economies);
+                        let computed = crate::economy::compute_nation_breakdowns(
+                            economy, &nations, &world.2, &world.4, clock.day,
+                        );
+                        ctx.data_mut(|d| d.insert_temp(cache_id, (sig, computed.clone())));
+                        computed
+                    }
+                } else {
+                    let nations = nation_slice(&economies);
+                    let computed = crate::economy::compute_nation_breakdowns(
+                        economy, &nations, &world.2, &world.4, clock.day,
+                    );
+                    ctx.data_mut(|d| d.insert_temp(cache_id, (sig, computed.clone())));
+                    computed
+                };
                 let breakdown = kpi.breakdown(&breakdowns);
                 let rect = draw_hud_kpi_popover(ctx, anchor, breakdown, ctx.viewport_rect());
                 world_ui.hud_popover_rect = Some(rect);
@@ -643,13 +675,20 @@ pub(crate) fn draw_nation_panel(
         .show(ctx, |ui| {
             ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                 ui.spacing_mut().item_spacing.y = 7.0;
-                draw_view_legend(
-                    ui,
-                    **view,
-                    *map_mode,
-                    hovered.map(|nation| nation.name.as_str()),
-                    marker_layer.visible,
-                );
+                let satellite_active =
+                    **presentation == crate::game::GlobePresentation::Geographic;
+                if !satellite_active {
+                    draw_view_legend(
+                        ui,
+                        **view,
+                        *map_mode,
+                        hovered.map(|nation| {
+                            crate::economy::nation_name(&nation.iso_num)
+                                .unwrap_or(nation.name.as_str())
+                        }),
+                        marker_layer.visible,
+                    );
+                }
                 // Explicit LTR: the parent right-aligned top_down layout makes
                 // nested horizontal rows lay out right-to-left otherwise.
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -693,9 +732,8 @@ pub(crate) fn draw_nation_panel(
                                         ui,
                                         "Satellite",
                                         Icon::Eye,
-                                        **presentation
-                                            == crate::game::GlobePresentation::Geographic,
-                                        "Attiva/disattiva la mappa satellitare NASA Blue Marble (di default resta politica)",
+                                        satellite_active,
+                                        "Vista satellitare pura dallo spazio (ISS · NASA Blue Marble senza colori politici)",
                                     )
                                     .clicked()
                                     {
@@ -724,34 +762,50 @@ pub(crate) fn draw_nation_panel(
                                 },
                             );
                         });
-                    egui::Frame::new()
-                        .fill(theme::BG_CHROME)
-                        .stroke(egui::Stroke::new(1.0, theme::BORDER_GLASS))
-                        .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
-                        .shadow(theme::shadow_glass())
-                        .inner_margin(egui::Margin {
-                            left: 10,
-                            right: 8,
-                            top: 4,
-                            bottom: 4,
-                        })
-                        .show(ui, |ui| {
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    ui.label(
-                                        egui::RichText::new("COLORI")
-                                            .size(11.0)
-                                            .strong()
-                                            .color(theme::TEXT_MUTED),
-                                    );
-                                    if map_mode_combo(ui, &mut map_mode) {
-                                        sfx.play(SfxKind::UiClick);
-                                    }
-                                },
-                            );
-                        });
+                    if !satellite_active {
+                        egui::Frame::new()
+                            .fill(theme::BG_CHROME)
+                            .stroke(egui::Stroke::new(1.0, theme::BORDER_GLASS))
+                            .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
+                            .shadow(theme::shadow_glass())
+                            .inner_margin(egui::Margin {
+                                left: 10,
+                                right: 8,
+                                top: 4,
+                                bottom: 4,
+                            })
+                            .show(ui, |ui| {
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        ui.label(
+                                            egui::RichText::new("COLORI")
+                                                .size(11.0)
+                                                .strong()
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                        if map_mode_combo(ui, &mut map_mode) {
+                                            sfx.play(SfxKind::UiClick);
+                                        }
+                                    },
+                                );
+                            });
+                    } else {
+                        egui::Frame::new()
+                            .fill(theme::BG_CHROME)
+                            .stroke(egui::Stroke::new(1.0, theme::BORDER_STRONG))
+                            .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
+                            .shadow(theme::shadow_glass())
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new("SATELLITE ISS · PURO")
+                                        .font(theme::font_ui_bold(ui.ctx(), 11.5))
+                                        .color(theme::ACCENT_BRASS),
+                                );
+                            });
+                    }
                 });
             });
         });

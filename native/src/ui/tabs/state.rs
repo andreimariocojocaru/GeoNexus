@@ -78,18 +78,17 @@ pub(crate) fn draw_butterfly(ui: &mut egui::Ui, economy: &NationEconomy) {
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new("Effetto Farfalla — Perché sta cambiando?")
-                    .size(12.0)
-                    .strong()
-                    .color(egui::Color32::from_rgb(224, 220, 208)),
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 14.5))
+                    .color(egui::Color32::from_rgb(228, 224, 212)),
             );
-            ui.add_space(4.0);
+            ui.add_space(5.0);
             if economy.causal_log.is_empty() {
                 ui.label(
                     egui::RichText::new(
                         "Avvia la simulazione per osservare in tempo reale i legami causa-effetto tra energia, industria, fisco e consenso.",
                     )
-                    .size(12.0)
-                    .color(egui::Color32::from_rgb(112, 123, 135)),
+                    .size(13.5)
+                    .color(egui::Color32::from_rgb(138, 150, 162)),
                 );
                 return;
             }
@@ -138,14 +137,13 @@ pub(crate) fn draw_butterfly(ui: &mut egui::Ui, economy: &NationEconomy) {
                             }
                             ui.label(
                                 egui::RichText::new(&item.headline)
-                                    .size(12.0)
-                                    .strong()
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 14.0))
                                     .color(crate::theme::TEXT_PRIMARY),
                             );
                         });
                         ui.label(
                             egui::RichText::new(&item.detail)
-                                .size(11.5)
+                                .size(13.0)
                                 .color(crate::theme::TEXT_SECONDARY),
                         );
                     });
@@ -921,7 +919,7 @@ pub(crate) fn draw_overview_quick_nav(
                 egui::pos2(rect.left() + 27.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 label,
-                egui::FontId::proportional(11.5),
+                crate::theme::font_ui_bold(ui.ctx(), 13.5),
                 crate::theme::TEXT_PRIMARY,
             );
             let chevron_rect = egui::Rect::from_center_size(
@@ -990,15 +988,14 @@ pub(crate) fn draw_causal_chain_card(
                 ui.add_space(16.0);
                 ui.label(
                     egui::RichText::new("CATENA CAUSA-EFFETTO")
-                        .size(11.5)
-                        .strong()
+                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
                         .color(parse_hex_color("#e0dcd0", crate::theme::TEXT_PRIMARY)),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         egui::RichText::new("Clicca un nodo per intervenire")
-                            .size(10.0)
-                            .color(parse_hex_color("#9ea8b3", crate::theme::TEXT_MUTED)),
+                            .size(12.0)
+                            .color(parse_hex_color("#a9b4bf", crate::theme::TEXT_MUTED)),
                     );
                 });
             });
@@ -1012,7 +1009,7 @@ pub(crate) fn draw_causal_chain_card(
                 ui.spacing_mut().item_spacing.x = 0.0;
                 for (index, node) in nodes.iter().enumerate() {
                     let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(node_w, 42.0), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(node_w, 50.0), egui::Sense::click());
                     let color = node.level.color();
                     let border_color =
                         egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 112);
@@ -1029,14 +1026,14 @@ pub(crate) fn draw_causal_chain_card(
                         egui::pos2(rect.center().x, rect.top() + 7.0),
                         egui::Align2::CENTER_TOP,
                         node.label,
-                        egui::FontId::proportional(9.5),
-                        parse_hex_color("#cfd7df", crate::theme::TEXT_PRIMARY),
+                        crate::theme::font_ui_bold(ui.ctx(), 11.5),
+                        parse_hex_color("#d7dfe7", crate::theme::TEXT_PRIMARY),
                     );
                     painter.text(
-                        egui::pos2(rect.center().x, rect.top() + 23.0),
+                        egui::pos2(rect.center().x, rect.top() + 26.0),
                         egui::Align2::CENTER_TOP,
                         &node.value,
-                        egui::FontId::proportional(11.5),
+                        crate::theme::font_ui_bold(ui.ctx(), 13.5),
                         color,
                     );
                     let response = response
@@ -1065,7 +1062,7 @@ pub(crate) fn draw_causal_chain_card(
             });
             ui.add_space(7.0);
             ui.add(
-                egui::Label::new(egui::RichText::new(footer).size(10.5).color(footer_color)).wrap(),
+                egui::Label::new(egui::RichText::new(footer).size(13.0).color(footer_color)).wrap(),
             );
         });
     ui.add_space(6.0);
@@ -1209,68 +1206,76 @@ pub(crate) fn draw_tab_state(
             let head = cabinet::head_of_government(&economy.politicians);
             egui::Frame::new()
                 .fill(crate::theme::BG_CARD)
-                .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_STRONG))
-                .corner_radius(egui::CornerRadius::same(6))
-                .inner_margin(egui::Margin::symmetric(8, 6))
+                .stroke(egui::Stroke::new(1.1, crate::theme::BORDER_STRONG))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(11, 9))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
                         if let Some(person) = head {
-                            draw_politician_portrait(ui, person, 52.0);
+                            draw_politician_portrait_in_roster(
+                                ui,
+                                person,
+                                &economy.politicians,
+                                Some(&economy.iso_num),
+                                90.0,
+                            );
                             ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.label(
                                     egui::RichText::new(&person.role_title)
-                                        .font(crate::theme::font_ui_bold(ui.ctx(), 11.5))
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
                                         .color(crate::theme::ACCENT_BRASS),
                                 );
                                 ui.label(
                                     egui::RichText::new(person.full_name())
-                                        .font(crate::theme::font_ui_bold(ui.ctx(), 15.5))
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 19.0))
                                         .color(crate::theme::TEXT_PRIMARY),
                                 );
                                 ui.label(
                                     egui::RichText::new(&person.ideology_label)
-                                        .size(12.0)
+                                        .size(13.5)
                                         .color(crate::theme::TEXT_SECONDARY),
                                 );
+                                ui.horizontal(|ui| {
+                                    let summary = if mods.active_scandals > 0 {
+                                        format!("{} SCANDALO", mods.active_scandals)
+                                    } else {
+                                        format!(
+                                            "{}/{} Ministri",
+                                            mods.filled_ministries, mods.total_ministries
+                                        )
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(summary)
+                                            .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
+                                            .color(if mods.active_scandals > 0 {
+                                                crate::theme::ACCENT_CRIMSON
+                                            } else {
+                                                crate::theme::TEXT_SECONDARY
+                                            }),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "· Comp. squadra {}/100",
+                                            mods.avg_competence.round() as i32
+                                        ))
+                                        .size(13.0)
+                                        .color(crate::theme::TEXT_MUTED),
+                                    );
+                                });
+                                if theme::button(
+                                    ui,
+                                    "Apri Governo",
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Small,
+                                )
+                                .clicked()
+                                {
+                                    *tab = UiTab::Government;
+                                }
                             });
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::button(
-                                ui,
-                                "Apri Governo",
-                                ButtonVariant::Secondary,
-                                ButtonSize::Small,
-                            )
-                            .clicked()
-                            {
-                                *tab = UiTab::Government;
-                            }
-                            let summary = if mods.active_scandals > 0 {
-                                format!("{} SCANDALO", mods.active_scandals)
-                            } else {
-                                format!(
-                                    "{}/{} Ministri",
-                                    mods.filled_ministries, mods.total_ministries
-                                )
-                            };
-                            ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(summary).size(10.0).color(
-                                    if mods.active_scandals > 0 {
-                                        crate::theme::ACCENT_CRIMSON
-                                    } else {
-                                        crate::theme::TEXT_SECONDARY
-                                    },
-                                ));
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "Comp. squadra {}/100",
-                                        mods.avg_competence.round() as i32
-                                    ))
-                                    .size(10.0)
-                                    .color(crate::theme::TEXT_MUTED),
-                                );
-                            });
-                        });
                     });
                 });
             ui.add_space(6.0);

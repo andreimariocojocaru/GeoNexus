@@ -268,6 +268,8 @@ pub fn cursor_world_to_lon_lat(world: Vec2) -> Option<(f64, f64)> {
     Some((wrap_lon(world.x as f64), lat))
 }
 
+type ProvinceProbeKey = (Vec2, Vec3, f32, Option<String>);
+
 #[allow(clippy::too_many_arguments)]
 fn update_hovered_province(
     phase: Res<PlayPhase>,
@@ -278,36 +280,51 @@ fn update_hovered_province(
     cameras: Query<(&Camera, &GlobalTransform, &MapCamera)>,
     index: Option<Res<ProvinceIndex>>,
     mut focus: ResMut<NationFocus>,
+    mut last_probe: Local<Option<ProvinceProbeKey>>,
 ) {
     let window = windows.iter().next();
-    let height = cameras
-        .iter()
-        .next()
-        .map_or(f32::MAX, |(_, _, map)| map.height);
+    let cam_info = cameras.iter().next();
+    let height = cam_info.map_or(f32::MAX, |(_, _, map)| map.height);
     let allowed = province_hover_allowed(
         height,
         *view == MapView::Map,
         *phase == PlayPhase::Running,
         block.modal_open,
     );
-    let hit = if allowed && focus.hovered.is_some() && !shell_blocks_pointer(&egui, &block, window)
-    {
-        match (
-            index.as_deref(),
-            window.and_then(Window::cursor_position),
-            cameras.iter().next(),
-        ) {
-            (Some(index), Some(cursor), Some((camera, cam_transform, _))) => camera
-                .viewport_to_world_2d(cam_transform, cursor)
-                .ok()
-                .and_then(cursor_world_to_lon_lat)
-                .and_then(|(lon, lat)| crate::map::find_province_with_index(index, lon, lat))
-                .map(|(idx, province)| (idx, province.name.clone())),
-            _ => None,
+    if !(allowed && focus.hovered.is_some() && !shell_blocks_pointer(&egui, &block, window)) {
+        *last_probe = None;
+        if focus.hovered_province.is_some() || focus.hovered_province_index.is_some() {
+            focus.hovered_province = None;
+            focus.hovered_province_index = None;
         }
-    } else {
-        None
+        return;
+    }
+    let Some(cursor) = window.and_then(Window::cursor_position) else {
+        return;
     };
+    let Some((camera, cam_transform, _)) = cam_info else {
+        return;
+    };
+    let cam_pos = cam_transform.translation();
+    // Skip redundant point-in-polygon province lookup when mouse & camera are stationary.
+    if let Some((prev_c, prev_cam, prev_h, ref prev_iso)) = *last_probe {
+        if prev_c.distance_squared(cursor) < 0.25
+            && prev_cam.distance_squared(cam_pos) < 1e-6
+            && (prev_h - height).abs() < 1e-4
+            && *prev_iso == focus.hovered
+        {
+            return;
+        }
+    }
+    *last_probe = Some((cursor, cam_pos, height, focus.hovered.clone()));
+    let hit = index.as_deref().and_then(|index| {
+        camera
+            .viewport_to_world_2d(cam_transform, cursor)
+            .ok()
+            .and_then(cursor_world_to_lon_lat)
+            .and_then(|(lon, lat)| crate::map::find_province_with_index(index, lon, lat))
+            .map(|(idx, province)| (idx, province.name.clone()))
+    });
     let next_index = hit.as_ref().map(|(idx, _)| *idx);
     let next_name = hit.map(|(_, name)| name);
     if focus.hovered_province != next_name || focus.hovered_province_index != next_index {
@@ -456,6 +473,11 @@ pub fn is_click(drag_pixels: f32) -> bool {
 
 pub fn hover_tint(base: Color, factor: f32) -> Color {
     let [r, g, b, a] = base.to_srgba().to_f32_array();
+    // In Pure Satellite mode (`a == 0`), reveal a crisp subtle translucent
+    // highlight only while hovered so the player knows which nation is under cursor.
+    if a <= 0.001 && (factor - 1.0).abs() > 1e-4 {
+        return Color::srgba(0.92, 0.86, 0.68, 0.22);
+    }
     Color::srgba(
         (r * factor).min(1.0),
         (g * factor).min(1.0),
@@ -466,6 +488,14 @@ pub fn hover_tint(base: Color, factor: f32) -> Color {
 
 pub fn selected_tint(base: Color) -> Color {
     let [r, g, b, a] = base.to_srgba().to_f32_array();
+    if a <= 0.001 {
+        return Color::srgba(
+            SELECTED_BRASS[0],
+            SELECTED_BRASS[1],
+            SELECTED_BRASS[2],
+            0.30,
+        );
+    }
     let mix = SELECTED_BRASS_MIX;
     Color::srgba(
         r + (SELECTED_BRASS[0] - r) * mix,

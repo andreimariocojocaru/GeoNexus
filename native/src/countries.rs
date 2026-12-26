@@ -459,15 +459,15 @@ pub(crate) fn paint_alpha(mode: MapMode, is_map: bool) -> f32 {
     }
 }
 
-const GEOGRAPHIC_GLOBE_FILL_ALPHA: f32 = 0.44;
+/// Pure ISS Satellite mode hides colored political fills completely (alpha 0.0)
+/// on both 2D Map and 3D Globe so NASA Blue Marble renders cleanly as seen from orbit.
+const GEOGRAPHIC_FILL_ALPHA: f32 = 0.0;
 
 fn paint_alpha_for_surface(mode: MapMode, is_map: bool, presentation: GlobePresentation) -> f32 {
-    if is_map {
-        paint_alpha(mode, true)
-    } else if presentation == GlobePresentation::Geographic {
-        GEOGRAPHIC_GLOBE_FILL_ALPHA
+    if presentation == GlobePresentation::Geographic {
+        GEOGRAPHIC_FILL_ALPHA
     } else {
-        paint_alpha(mode, false)
+        paint_alpha(mode, is_map)
     }
 }
 
@@ -582,17 +582,13 @@ fn recolor_nations_by_mode(
             ))
         })
         .collect();
-    for (nation, mut paint, material, map_surface, globe_surface) in &mut paints {
+    for (nation, mut paint, material, map_surface, _globe_surface) in &mut paints {
         let controller_iso = controllers
             .get(&nation.iso_num)
             .map(String::as_str)
             .unwrap_or("");
         let is_map = map_surface.is_some();
-        let surface_presentation = if globe_surface.is_some() {
-            *presentation
-        } else {
-            GlobePresentation::Political
-        };
+        let surface_presentation = *presentation;
         let color = with_presentation_paint_alpha(
             paint_color_with_context(
                 *mode,
@@ -1558,15 +1554,16 @@ mod tests {
             );
             assert_eq!(
                 paint_alpha_for_surface(mode, false, GlobePresentation::Geographic),
-                GEOGRAPHIC_GLOBE_FILL_ALPHA
+                GEOGRAPHIC_FILL_ALPHA
             );
             assert_eq!(
                 paint_alpha_for_surface(mode, true, GlobePresentation::Political),
                 paint_alpha(mode, true)
             );
+            // Pure ISS Satellite hides political fills on BOTH 3D globe and 2D flat map.
             assert_eq!(
                 paint_alpha_for_surface(mode, true, GlobePresentation::Geographic),
-                paint_alpha(mode, true)
+                GEOGRAPHIC_FILL_ALPHA
             );
         }
 
@@ -1597,7 +1594,7 @@ mod tests {
         .to_srgba()
         .to_f32_array();
         assert_eq!(&globe[..3], &tint_channels[..3]);
-        assert!((globe[3] - GEOGRAPHIC_GLOBE_FILL_ALPHA).abs() < 1e-6);
+        assert!((globe[3] - GEOGRAPHIC_FILL_ALPHA).abs() < 1e-6);
 
         let flat_map = with_presentation_paint_alpha(
             tint,
@@ -1608,7 +1605,7 @@ mod tests {
         .to_srgba()
         .to_f32_array();
         assert_eq!(&flat_map[..3], &tint_channels[..3]);
-        assert!((flat_map[3] - paint_alpha(MapMode::Energia, true)).abs() < 1e-6);
+        assert!((flat_map[3] - GEOGRAPHIC_FILL_ALPHA).abs() < 1e-6);
     }
 
     #[test]

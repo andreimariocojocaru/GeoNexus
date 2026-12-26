@@ -13,19 +13,21 @@ pub(crate) fn parse_hex_color(value: &str, fallback: egui::Color32) -> egui::Col
     egui::Color32::from_rgb(r, g, b)
 }
 
-/// Real oil-painted portrait from the 23 embedded assets (web
-/// `PoliticianPortrait` resolver): rounded image, optional mirrored UVs,
-/// subtle card border. Falls back to the procedural `PortraitSpec` drawing
-/// only when no texture can be resolved.
-pub(crate) fn draw_politician_portrait(
+/// High-definition studio portrait with zero-duplicate cached roster
+/// resolution, Lanczos-2 mip-matched texture scaling (zero bilinear grain),
+/// rounded studio frame, and brass/steel rim.
+pub(crate) fn draw_politician_portrait_in_roster(
     ui: &mut egui::Ui,
     person: &crate::cabinet::Politician,
+    roster: &[crate::cabinet::Politician],
+    iso_num: Option<&str>,
     size: f32,
 ) {
-    let resolved = crate::portraits::resolve_portrait(person, None);
-    if let Some(texture) = crate::portraits::texture_for(ui.ctx(), resolved.key) {
+    let resolved =
+        crate::portraits::resolve_portrait_in_roster_cached(ui.ctx(), person, roster, iso_num);
+    if let Some(texture) = crate::portraits::texture_for_size(ui.ctx(), resolved.key, size) {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-        let corner = egui::CornerRadius::same((size * 0.10).round().clamp(2.0, 14.0) as u8);
+        let corner = egui::CornerRadius::same((size * 0.10).round().clamp(4.0, 14.0) as u8);
         let uv = if resolved.mirror {
             egui::Rect::from_min_max(egui::pos2(1.0, 0.0), egui::pos2(0.0, 1.0))
         } else {
@@ -36,15 +38,32 @@ pub(crate) fn draw_politician_portrait(
             .corner_radius(corner)
             .fit_to_exact_size(egui::vec2(size, size));
         let _ = ui.put(rect, image);
+        let rim = if person.ministry == Some(Ministry::HeadOfGovernment) {
+            crate::theme::ACCENT_BRASS
+        } else if person.in_scandal {
+            crate::theme::ACCENT_CRIMSON
+        } else {
+            crate::theme::BORDER_MEDIUM
+        };
         ui.painter().rect_stroke(
             rect,
             corner,
-            egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE),
+            egui::Stroke::new(1.5, rim),
             egui::StrokeKind::Inside,
         );
         return;
     }
     draw_politician_portrait_procedural(ui, person, size);
+}
+
+/// Convenience wrapper when no full nation roster is available.
+#[allow(dead_code)]
+pub(crate) fn draw_politician_portrait(
+    ui: &mut egui::Ui,
+    person: &crate::cabinet::Politician,
+    size: f32,
+) {
+    draw_politician_portrait_in_roster(ui, person, &[], None, size);
 }
 
 /// Deterministic procedural portrait painted from `PortraitSpec` (web
@@ -350,10 +369,14 @@ pub(crate) fn draw_trait_pill(ui: &mut egui::Ui, trait_id: crate::cabinet::Trait
     let response = egui::Frame::new()
         .fill(bg)
         .stroke(egui::Stroke::new(1.0, border))
-        .corner_radius(egui::CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(5, 1))
+        .corner_radius(egui::CornerRadius::same(5))
+        .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(meta.label).size(10.0).color(color));
+            ui.label(
+                egui::RichText::new(meta.label)
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
+                    .color(color),
+            );
         })
         .response;
     response.on_hover_text(format!(
@@ -403,19 +426,18 @@ pub(crate) fn draw_mini_stat_bar(ui: &mut egui::Ui, label: &str, value: f64, neu
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(label)
-                    .size(9.5)
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
                     .color(crate::theme::TEXT_SECONDARY),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(format!("{:.0}", v.round()))
-                        .size(9.5)
-                        .strong()
+                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
                         .color(color),
                 );
             });
         });
-        theme::meter(ui, (v / 100.0) as f32, color, 0.0, 4.0);
+        theme::meter(ui, (v / 100.0) as f32, color, 0.0, 6.5);
     });
 }
 
@@ -432,25 +454,23 @@ pub(crate) fn draw_dossier_stat_row(
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(label)
-                    .size(12.0)
-                    .strong()
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 14.5))
                     .color(crate::theme::TEXT_PRIMARY),
             );
             ui.label(
                 egui::RichText::new(hint)
-                    .size(10.5)
+                    .size(13.0)
                     .color(crate::theme::TEXT_MUTED),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(format!("{:.0}", v.round()))
-                        .size(12.0)
-                        .strong()
+                        .font(crate::theme::font_ui_bold(ui.ctx(), 15.0))
                         .color(color),
                 );
             });
         });
-        theme::meter(ui, (v / 100.0) as f32, color, 0.0, 5.0);
+        theme::meter(ui, (v / 100.0) as f32, color, 0.0, 7.0);
     });
 }
 
@@ -501,11 +521,15 @@ pub(crate) fn draw_party_pill(
     let (label, color) = party_badge_text(nation, person);
     egui::Frame::new()
         .fill(crate::theme::BG_INPUT)
-        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.55)))
-        .corner_radius(egui::CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(5, 1))
+        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.65)))
+        .corner_radius(egui::CornerRadius::same(5))
+        .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(label).size(10.0).color(color));
+            ui.label(
+                egui::RichText::new(label)
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
+                    .color(color),
+            );
         });
 }
 
@@ -516,53 +540,41 @@ pub(crate) fn draw_ideology_pill(ui: &mut egui::Ui, text: &str) {
             1.0,
             egui::Color32::from_rgba_unmultiplied(125, 156, 181, 87),
         ))
-        .corner_radius(egui::CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(5, 1))
+        .corner_radius(egui::CornerRadius::same(5))
+        .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new(text)
-                    .size(10.0)
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
                     .color(crate::theme::ACCENT_STEEL),
             );
         });
 }
 
 pub(crate) fn draw_segment_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
-    let (fill, stroke) = if active {
+    let (fill, stroke, text_color) = if active {
         (
             crate::theme::SELECTED_BG,
-            egui::Stroke::new(1.0, crate::theme::BORDER_STRONG),
+            egui::Stroke::new(1.2, crate::theme::BORDER_STRONG),
+            crate::theme::SELECTED_TEXT,
         )
     } else {
-        let response = ui.add(
-            egui::Button::new(
-                egui::RichText::new(label)
-                    .size(11.0)
-                    .color(crate::theme::TEXT_SECONDARY),
-            )
-            .fill(crate::theme::BUTTON_BG)
-            .stroke(egui::Stroke::new(1.0, crate::theme::BUTTON_HOVER_BORDER))
-            .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_SM)),
-        );
-        if response.hovered() {
-            (
-                crate::theme::BUTTON_BG_HOVER,
-                egui::Stroke::new(1.0, crate::theme::BORDER_STRONG),
-            )
-        } else {
-            (
-                crate::theme::BUTTON_BG,
-                egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE),
-            )
-        }
+        (
+            crate::theme::BUTTON_BG,
+            egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE),
+            crate::theme::TEXT_SECONDARY,
+        )
     };
-    let text = egui::RichText::new(label).size(11.0).color(if active {
-        crate::theme::SELECTED_TEXT
-    } else {
-        crate::theme::TEXT_SECONDARY
-    });
-    ui.add(egui::Button::new(text).fill(fill).stroke(stroke))
-        .clicked()
+    let text = egui::RichText::new(label)
+        .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
+        .color(text_color);
+    ui.add(
+        egui::Button::new(text)
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_SM)),
+    )
+    .clicked()
 }
 
 pub(crate) fn run_directive(
@@ -740,14 +752,14 @@ pub(crate) fn draw_tab_government(
         egui::Frame::new()
             .fill(crate::theme::AMBER_SOFT)
             .stroke(egui::Stroke::new(1.0, crate::theme::ACCENT_AMBER))
-            .corner_radius(egui::CornerRadius::same(5))
-            .inner_margin(egui::Margin::symmetric(8, 6))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(
                         "Ruolo Opposizione: puoi ispezionare la composizione del Governo e i dossier, ma nomine, revoche e decreti spettano all’Esecutivo in carica.",
                     )
-                    .size(10.5)
+                    .size(13.0)
                     .color(crate::theme::ACCENT_AMBER),
                 );
             });
@@ -757,21 +769,20 @@ pub(crate) fn draw_tab_government(
         egui::Frame::new()
             .fill(crate::theme::CRIMSON_SOFT)
             .stroke(egui::Stroke::new(1.0, crate::theme::ACCENT_CRIMSON))
-            .corner_radius(egui::CornerRadius::same(5))
-            .inner_margin(egui::Margin::symmetric(8, 5))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(10, 7))
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(format!(
                         "Scandalo nel Consiglio dei Ministri ({} caso attivo)",
                         mods.active_scandals
                     ))
-                    .size(11.0)
-                    .strong()
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 14.5))
                     .color(crate::theme::ACCENT_CRIMSON),
                 );
                 ui.label(
                     egui::RichText::new("Le polemiche su un membro del Governo erodono consenso e stabilità: intervieni dalla scheda Governo per chiudere la crisi.")
-                        .size(10.0)
+                        .size(13.0)
                         .color(crate::theme::TEXT_SECONDARY),
                 );
             });
@@ -780,8 +791,8 @@ pub(crate) fn draw_tab_government(
         egui::Frame::new()
             .fill(crate::theme::AMBER_SOFT)
             .stroke(egui::Stroke::new(1.0, crate::theme::ACCENT_AMBER))
-            .corner_radius(egui::CornerRadius::same(5))
-            .inner_margin(egui::Margin::symmetric(8, 5))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(10, 7))
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(format!(
@@ -789,13 +800,12 @@ pub(crate) fn draw_tab_government(
                         if vac == 1 { "ministero" } else { "ministeri" },
                         if vac == 1 { "" } else { "i" }
                     ))
-                    .size(11.0)
-                    .strong()
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 14.5))
                     .color(crate::theme::ACCENT_AMBER),
                 );
                 ui.label(
                     egui::RichText::new("I dicasteri scoperti riducono l’efficacia amministrativa e rallentano l’azione dell’Esecutivo.")
-                        .size(10.0)
+                        .size(13.0)
                         .color(crate::theme::TEXT_SECONDARY),
                 );
             });
@@ -803,16 +813,15 @@ pub(crate) fn draw_tab_government(
         egui::Frame::new()
             .fill(crate::theme::EMERALD_SOFT)
             .stroke(egui::Stroke::new(1.0, crate::theme::ACCENT_EMERALD))
-            .corner_radius(egui::CornerRadius::same(5))
-            .inner_margin(egui::Margin::symmetric(8, 5))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(10, 7))
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(format!(
                         "Esecutivo ad alta competenza ({}/100)",
                         mods.avg_competence.round() as i32
                     ))
-                    .size(11.0)
-                    .strong()
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 14.5))
                     .color(crate::theme::ACCENT_EMERALD),
                 );
                 ui.label(
@@ -823,7 +832,7 @@ pub(crate) fn draw_tab_government(
                         if mods.spread_delta_bps <= 0.0 { "" } else { "+" },
                         mods.spread_delta_bps.round() as i32
                     ))
-                    .size(10.0)
+                    .size(13.0)
                     .color(crate::theme::TEXT_SECONDARY),
                 );
             });
@@ -834,25 +843,31 @@ pub(crate) fn draw_tab_government(
             // Head of Government hero card.
             egui::Frame::new()
                 .fill(crate::theme::BG_CARD)
-                .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_STRONG))
-                .corner_radius(egui::CornerRadius::same(7))
-                .inner_margin(egui::Margin::same(10))
+                .stroke(egui::Stroke::new(1.2, crate::theme::BORDER_STRONG))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(12))
                 .show(ui, |ui| {
                     if let Some(pm) = cabinet::head_of_government(&player.politicians) {
                         ui.horizontal(|ui| {
-                            draw_politician_portrait(ui, pm, 68.0);
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            draw_politician_portrait_in_roster(
+                                ui,
+                                pm,
+                                &player.politicians,
+                                Some(&player.iso_num),
+                                118.0,
+                            );
                             ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
                                 ui.label(
-                                    egui::RichText::new(&player.leader_title)
-                                        .size(10.0)
-                                        .strong()
+                                    egui::RichText::new(player.leader_title.to_uppercase())
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
                                         .color(crate::theme::ACCENT_BRASS),
                                 );
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         egui::RichText::new(pm.full_name())
-                                            .size(16.0)
-                                            .strong()
+                                            .font(crate::theme::font_ui_bold(ui.ctx(), 22.0))
                                             .color(crate::theme::TEXT_PRIMARY),
                                     );
                                     if theme::button(
@@ -875,19 +890,19 @@ pub(crate) fn draw_tab_government(
                                         "Età: {} anni · {} · In carica: {}g",
                                         pm.age, pm.birthplace, pm.tenure_days
                                     ))
-                                    .size(10.0)
+                                    .size(13.0)
                                     .color(crate::theme::TEXT_SECONDARY),
                                 );
                             });
                         });
-                        ui.add_space(4.0);
+                        ui.add_space(8.0);
                         ui.columns(4, |cols| {
                             draw_mini_stat_bar(&mut cols[0], "Comp.", pm.competence, false);
                             draw_mini_stat_bar(&mut cols[1], "Lealtà", pm.loyalty, false);
                             draw_mini_stat_bar(&mut cols[2], "Carisma", pm.charisma, false);
                             draw_mini_stat_bar(&mut cols[3], "Integrità", pm.integrity, false);
                         });
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
                             for trait_id in &pm.traits {
                                 draw_trait_pill(ui, *trait_id);
@@ -901,8 +916,7 @@ pub(crate) fn draw_tab_government(
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new("IMPATTO NETTO DELL’ESECUTIVO")
-                                .size(9.5)
-                                .strong()
+                                .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
                                 .color(crate::theme::ACCENT_BRASS),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -913,7 +927,7 @@ pub(crate) fn draw_tab_government(
                                     mods.total_ministries,
                                     mods.avg_competence.round() as i32
                                 ))
-                                .size(10.0)
+                                .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
                                 .color(crate::theme::TEXT_SECONDARY),
                             );
                         });
@@ -970,26 +984,24 @@ pub(crate) fn draw_tab_government(
                     ];
                     egui::Grid::new("cabinet_impact_strip")
                         .num_columns(3)
-                        .spacing([6.0, 6.0])
+                        .spacing([8.0, 8.0])
                         .show(ui, |ui| {
                             for (index, (label, value, color)) in chips.iter().enumerate() {
                                 egui::Frame::new()
                                     .fill(crate::theme::BG_INPUT)
                                     .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE))
-                                    .corner_radius(egui::CornerRadius::same(4))
-                                    .inner_margin(egui::Margin::symmetric(6, 3))
+                                    .corner_radius(egui::CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(8, 5))
                                     .show(ui, |ui| {
-                                        ui.set_min_width(118.0);
+                                        ui.set_min_width(140.0);
                                         ui.label(
                                             egui::RichText::new(label.to_uppercase())
-                                                .size(8.5)
-                                                .strong()
+                                                .font(crate::theme::font_ui_bold(ui.ctx(), 11.0))
                                                 .color(crate::theme::TEXT_MUTED),
                                         );
                                         ui.label(
                                             egui::RichText::new(value)
-                                                .size(12.0)
-                                                .strong()
+                                                .font(crate::theme::font_ui_bold(ui.ctx(), 16.0))
                                                 .color(*color),
                                         );
                                     });
@@ -999,7 +1011,7 @@ pub(crate) fn draw_tab_government(
                             }
                         });
                 });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
 
             // Active ministerial scandal banners.
             for person in &active_scandals {
@@ -1009,25 +1021,30 @@ pub(crate) fn draw_tab_government(
                     .unwrap_or("Esecutivo");
                 egui::Frame::new()
                     .fill(egui::Color32::from_rgba_unmultiplied(194, 93, 93, 30))
-                    .stroke(egui::Stroke::new(1.0, crate::theme::ACCENT_CRIMSON))
-                    .corner_radius(egui::CornerRadius::same(7))
-                    .inner_margin(egui::Margin::same(9))
+                    .stroke(egui::Stroke::new(1.2, crate::theme::ACCENT_CRIMSON))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(11))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            draw_politician_portrait(ui, person, 46.0);
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            draw_politician_portrait_in_roster(
+                                ui,
+                                person,
+                                &player.politicians,
+                                Some(&player.iso_num),
+                                86.0,
+                            );
                             ui.vertical(|ui| {
                                 ui.label(
                                     egui::RichText::new(format!(
                                         "SCANDALO MINISTERIALE · {min_label}"
                                     ))
-                                    .size(9.5)
-                                    .strong()
-                                    .color(egui::Color32::from_rgb(223, 160, 160)),
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
+                                    .color(egui::Color32::from_rgb(236, 168, 168)),
                                 );
                                 ui.label(
                                     egui::RichText::new(person.full_name())
-                                        .size(13.0)
-                                        .strong()
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 17.5))
                                         .color(crate::theme::TEXT_PRIMARY),
                                 );
                                 ui.label(
@@ -1036,12 +1053,12 @@ pub(crate) fn draw_tab_government(
                                             "Inchiesta giornalistica e pressioni parlamentari su conflitti di interesse nel dicastero.".into()
                                         }),
                                     )
-                                    .size(10.5)
-                                    .color(egui::Color32::from_rgb(216, 190, 190)),
+                                    .size(13.5)
+                                    .color(egui::Color32::from_rgb(224, 198, 198)),
                                 );
                             });
                         });
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                         ui.columns(3, |cols| {
                             if cols[0]
                                 .add_enabled(is_gov, egui::Button::new("Chiedi Dimissioni"))
@@ -1072,7 +1089,7 @@ pub(crate) fn draw_tab_government(
                             }
                         });
                     });
-                ui.add_space(4.0);
+                ui.add_space(6.0);
             }
 
             // 8 Ministry cards.
@@ -1081,10 +1098,10 @@ pub(crate) fn draw_tab_government(
                     "CONSIGLIO DEI MINISTRI ({} DICASTERI)",
                     crate::cabinet::MINISTRY_ORDER.len() - 1
                 ))
-                .size(10.0)
-                .strong()
+                .font(crate::theme::font_ui_bold(ui.ctx(), 14.0))
                 .color(crate::theme::ACCENT_BRASS),
             );
+            ui.add_space(4.0);
             for ministry in crate::cabinet::MINISTRY_ORDER.iter().copied().skip(1) {
                 let meta = ministry_meta(ministry);
                 let minister = player
@@ -1097,25 +1114,24 @@ pub(crate) fn draw_tab_government(
                 } else if minister.is_none() {
                     crate::theme::ACCENT_AMBER
                 } else {
-                    crate::theme::BORDER_SUBTLE
+                    crate::theme::BORDER_MEDIUM
                 };
                 egui::Frame::new()
                     .fill(crate::theme::BG_CARD)
-                    .stroke(egui::Stroke::new(1.0, border))
-                    .corner_radius(egui::CornerRadius::same(6))
-                    .inner_margin(egui::Margin::same(8))
+                    .stroke(egui::Stroke::new(1.1, border))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(11))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             crate::icons::icon(
                                 ui,
                                 ministry_icon(meta.icon_key),
-                                14.0,
+                                18.0,
                                 crate::theme::ACCENT_BRASS,
                             );
                             ui.label(
                                 egui::RichText::new(meta.label)
-                                    .size(12.5)
-                                    .strong()
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 16.5))
                                     .color(crate::theme::TEXT_PRIMARY),
                             );
                             ui.with_layout(
@@ -1123,9 +1139,8 @@ pub(crate) fn draw_tab_government(
                                 |ui| {
                                     if is_scandal {
                                         ui.label(
-                                            egui::RichText::new("Scandalo")
-                                                .size(9.5)
-                                                .strong()
+                                            egui::RichText::new("SCANDALO")
+                                                .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
                                                 .color(crate::theme::ACCENT_CRIMSON),
                                         );
                                     }
@@ -1134,59 +1149,101 @@ pub(crate) fn draw_tab_government(
                         });
                         ui.label(
                             egui::RichText::new(meta.primary_impact)
-                                .size(10.0)
+                                .size(13.0)
                                 .color(crate::theme::ACCENT_STEEL),
                         );
                         ui.separator();
                         if let Some(person) = minister {
                             ui.horizontal(|ui| {
-                                draw_politician_portrait(ui, person, 48.0);
+                                ui.spacing_mut().item_spacing.x = 12.0;
+                                draw_politician_portrait_in_roster(
+                                    ui,
+                                    person,
+                                    &player.politicians,
+                                    Some(&player.iso_num),
+                                    94.0,
+                                );
                                 ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 4.0;
                                     ui.label(
                                         egui::RichText::new(person.full_name())
-                                            .size(12.5)
-                                            .strong()
+                                            .font(crate::theme::font_ui_bold(ui.ctx(), 18.0))
                                             .color(crate::theme::TEXT_PRIMARY),
                                     );
                                     ui.horizontal_wrapped(|ui| {
                                         draw_party_pill(ui, &player, person);
                                         ui.label(
                                             egui::RichText::new(&person.ideology_label)
-                                                .size(10.0)
-                                                .color(crate::theme::TEXT_MUTED),
+                                                .size(13.0)
+                                                .color(crate::theme::TEXT_SECONDARY),
                                         );
                                     });
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} anni · {}",
+                                            person.age, person.birthplace
+                                        ))
+                                        .size(12.5)
+                                        .color(crate::theme::TEXT_MUTED),
+                                    );
                                 });
                             });
+                            ui.add_space(6.0);
                             ui.columns(3, |cols| {
                                 draw_mini_stat_bar(&mut cols[0], "Comp.", person.competence, false);
                                 draw_mini_stat_bar(&mut cols[1], "Lealtà", person.loyalty, false);
-                                draw_mini_stat_bar(&mut cols[2], "Integrità", person.integrity, false);
+                                draw_mini_stat_bar(
+                                    &mut cols[2],
+                                    "Integrità",
+                                    person.integrity,
+                                    false,
+                                );
                             });
+                            ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
                                 for trait_id in &person.traits {
                                     draw_trait_pill(ui, *trait_id);
                                 }
                             });
+                            ui.add_space(5.0);
                             ui.horizontal_wrapped(|ui| {
-                                if theme::button(ui, "Dossier", ButtonVariant::Secondary, ButtonSize::Small).clicked() {
+                                if theme::button(
+                                    ui,
+                                    "Dossier",
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Medium,
+                                )
+                                .clicked()
+                                {
                                     gov_ui.dossier = Some(person.id.clone());
                                 }
-                                if ui
-                                    .add_enabled(is_gov, egui::Button::new("Revoca"))
-                                    .on_disabled_hover_text(
-                                        "Azione riservata al Governo in carica (sei all’Opposizione)",
-                                    )
-                                    .clicked()
+                                if theme::button_enabled(
+                                    ui,
+                                    "Revoca",
+                                    ButtonVariant::Danger,
+                                    ButtonSize::Medium,
+                                    is_gov,
+                                )
+                                .on_disabled_hover_text(
+                                    "Azione riservata al Governo in carica (sei all’Opposizione)",
+                                )
+                                .clicked()
+                                    && is_gov
                                 {
                                     pending = Some(GovAction::Dismiss(ministry));
                                 }
-                                if ui
-                                    .add_enabled(is_gov, egui::Button::new("Sostituisci"))
-                                    .on_disabled_hover_text(
-                                        "Azione riservata al Governo in carica (sei all’Opposizione)",
-                                    )
-                                    .clicked()
+                                if theme::button_enabled(
+                                    ui,
+                                    "Sostituisci",
+                                    ButtonVariant::Primary,
+                                    ButtonSize::Medium,
+                                    is_gov,
+                                )
+                                .on_disabled_hover_text(
+                                    "Azione riservata al Governo in carica (sei all’Opposizione)",
+                                )
+                                .clicked()
+                                    && is_gov
                                 {
                                     gov_ui.candidate_search.clear();
                                     gov_ui.replace_ministry = Some(ministry);
@@ -1195,28 +1252,34 @@ pub(crate) fn draw_tab_government(
                         } else {
                             ui.label(
                                 egui::RichText::new("VACANTE — Malus operativo")
-                                    .size(10.5)
-                                    .strong()
-                                    .color(egui::Color32::from_rgb(223, 160, 160)),
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 14.0))
+                                    .color(egui::Color32::from_rgb(232, 168, 168)),
                             );
                             ui.label(
                                 egui::RichText::new(meta.description)
-                                    .size(10.0)
+                                    .size(13.0)
                                     .color(crate::theme::TEXT_SECONDARY),
                             );
-                            if ui
-                                .add_enabled(is_gov, egui::Button::new("Nomina Ministro"))
-                                .on_disabled_hover_text(
-                                    "Azione riservata al Governo in carica (sei all’Opposizione)",
-                                )
-                                .clicked()
+                            ui.add_space(4.0);
+                            if theme::button_enabled(
+                                ui,
+                                "Nomina Ministro",
+                                ButtonVariant::Primary,
+                                ButtonSize::Medium,
+                                is_gov,
+                            )
+                            .on_disabled_hover_text(
+                                "Azione riservata al Governo in carica (sei all’Opposizione)",
+                            )
+                            .clicked()
+                                && is_gov
                             {
                                 gov_ui.candidate_search.clear();
                                 gov_ui.replace_ministry = Some(ministry);
                             }
                         }
                     });
-                ui.add_space(4.0);
+                ui.add_space(6.0);
             }
 
             // Reserve roster with appointment actions.
@@ -1232,14 +1295,13 @@ pub(crate) fn draw_tab_government(
                     "RISERVE ({}) — NOMINE DALLA PANCHINA",
                     reserves.len()
                 ))
-                .size(10.0)
-                .strong()
+                .font(crate::theme::font_ui_bold(ui.ctx(), 14.0))
                 .color(crate::theme::ACCENT_BRASS),
             );
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new("Dicastero:")
-                        .size(10.5)
+                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
                         .color(crate::theme::TEXT_SECONDARY),
                 );
                 egui::ComboBox::from_id_salt("reserve_ministry")
@@ -1254,25 +1316,33 @@ pub(crate) fn draw_tab_government(
                         }
                     });
             });
+            ui.add_space(4.0);
             for person in &reserves {
                 egui::Frame::new()
                     .fill(crate::theme::BG_CARD)
                     .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE))
-                    .corner_radius(egui::CornerRadius::same(6))
-                    .inner_margin(egui::Margin::symmetric(7, 5))
+                    .corner_radius(egui::CornerRadius::same(7))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            draw_politician_portrait(ui, person, 38.0);
+                            ui.spacing_mut().item_spacing.x = 11.0;
+                            draw_politician_portrait_in_roster(
+                                ui,
+                                person,
+                                &player.politicians,
+                                Some(&player.iso_num),
+                                78.0,
+                            );
                             ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.label(
                                     egui::RichText::new(person.full_name())
-                                        .size(12.0)
-                                        .strong()
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 16.5))
                                         .color(crate::theme::TEXT_PRIMARY),
                                 );
                                 ui.label(
                                     egui::RichText::new(&person.role_title)
-                                        .size(9.5)
+                                        .size(13.0)
                                         .color(crate::theme::TEXT_SECONDARY),
                                 );
                                 ui.horizontal_wrapped(|ui| {
@@ -1282,40 +1352,49 @@ pub(crate) fn draw_tab_government(
                                             "Comp {:.0} · Car {:.0} · Int {:.0}",
                                             person.competence, person.charisma, person.integrity
                                         ))
-                                        .size(9.5)
-                                        .color(crate::theme::TEXT_MUTED),
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
+                                        .color(crate::theme::TEXT_SECONDARY),
                                     );
                                 });
-                            });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .add_enabled(
-                                            is_gov,
-                                            egui::Button::new(format!(
-                                                "Nomina a {}",
-                                                ministry_meta(gov_ui.reserve_ministry).short_label
-                                            )),
-                                        )
-                                        .on_disabled_hover_text(
-                                            "Azione riservata al Governo in carica (sei all’Opposizione)",
-                                        )
-                                        .clicked()
+                                ui.add_space(2.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    if theme::button(
+                                        ui,
+                                        "Dossier",
+                                        ButtonVariant::Secondary,
+                                        ButtonSize::Small,
+                                    )
+                                    .clicked()
+                                    {
+                                        gov_ui.dossier = Some(person.id.clone());
+                                    }
+                                    let appoint_lbl = format!(
+                                        "Nomina a {}",
+                                        ministry_meta(gov_ui.reserve_ministry).short_label
+                                    );
+                                    if theme::button_enabled(
+                                        ui,
+                                        &appoint_lbl,
+                                        ButtonVariant::Primary,
+                                        ButtonSize::Small,
+                                        is_gov,
+                                    )
+                                    .on_disabled_hover_text(
+                                        "Azione riservata al Governo in carica (sei all’Opposizione)",
+                                    )
+                                    .clicked()
+                                        && is_gov
                                     {
                                         pending = Some(GovAction::Appoint(
                                             gov_ui.reserve_ministry,
                                             person.id.clone(),
                                         ));
                                     }
-                                    if theme::button(ui, "Dossier", ButtonVariant::Secondary, ButtonSize::Small).clicked() {
-                                        gov_ui.dossier = Some(person.id.clone());
-                                    }
-                                },
-                            );
+                                });
+                            });
                         });
                     });
-                ui.add_space(3.0);
+                ui.add_space(5.0);
             }
         }
         GovTab::Directives => {
@@ -1342,23 +1421,26 @@ pub(crate) fn draw_tab_government(
                     egui::Frame::new()
                         .fill(crate::theme::BG_CARD)
                         .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE))
-                        .corner_radius(egui::CornerRadius::same(5))
-                        .inner_margin(egui::Margin::symmetric(8, 5))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(10, 7))
                         .show(&mut cols[index], |ui| {
                             ui.label(
                                 egui::RichText::new(label)
-                                    .size(9.5)
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
                                     .color(crate::theme::TEXT_MUTED),
                             );
-                            ui.label(egui::RichText::new(value).size(15.0).strong().color(color));
+                            ui.label(
+                                egui::RichText::new(value)
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 19.0))
+                                    .color(color),
+                            );
                         });
                 }
             });
-            ui.add_space(5.0);
+            ui.add_space(6.0);
             ui.label(
                 egui::RichText::new("DIRETTIVE & DECRETI DELL’ESECUTIVO")
-                    .size(10.0)
-                    .strong()
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
                     .color(crate::theme::ACCENT_BRASS),
             );
             for directive_id in CabinetDirectiveId::ALL {
@@ -1394,14 +1476,12 @@ pub(crate) fn draw_tab_government(
                             ui.vertical(|ui| {
                                 ui.label(
                                     egui::RichText::new(meta.title)
-                                        .size(12.5)
-                                        .strong()
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 16.0))
                                         .color(crate::theme::TEXT_PRIMARY),
                                 );
                                 ui.label(
                                     egui::RichText::new(meta.subtitle)
-                                        .size(10.5)
-                                        .strong()
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
                                         .color(crate::theme::ACCENT_BRASS),
                                 );
                             });
@@ -1414,8 +1494,7 @@ pub(crate) fn draw_tab_government(
                                                 "${:.1}B",
                                                 meta.treasury_cost_b
                                             ))
-                                            .size(10.0)
-                                            .strong()
+                                            .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
                                             .color(if enough_treasury {
                                                 crate::theme::ACCENT_AMBER
                                             } else {
@@ -1428,8 +1507,7 @@ pub(crate) fn draw_tab_government(
                                             "{:.0} CP",
                                             meta.political_cost
                                         ))
-                                        .size(10.0)
-                                        .strong()
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
                                         .color(if enough_cp {
                                             crate::theme::TEXT_PRIMARY
                                         } else {
@@ -1441,7 +1519,7 @@ pub(crate) fn draw_tab_government(
                         });
                         ui.label(
                             egui::RichText::new(meta.description)
-                                .size(10.5)
+                                .size(13.0)
                                 .color(crate::theme::TEXT_SECONDARY),
                         );
                         egui::Frame::new()
@@ -1450,13 +1528,12 @@ pub(crate) fn draw_tab_government(
                                 1.0,
                                 egui::Color32::from_rgba_unmultiplied(110, 168, 125, 71),
                             ))
-                            .corner_radius(egui::CornerRadius::same(4))
-                            .inner_margin(egui::Margin::symmetric(6, 4))
+                            .corner_radius(egui::CornerRadius::same(5))
+                            .inner_margin(egui::Margin::symmetric(8, 5))
                             .show(ui, |ui| {
                                 ui.label(
                                     egui::RichText::new(meta.effects_summary)
-                                        .size(10.0)
-                                        .strong()
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
                                         .color(egui::Color32::from_rgb(166, 207, 176)),
                                 );
                             });
@@ -1466,13 +1543,13 @@ pub(crate) fn draw_tab_government(
                                 1.0,
                                 egui::Color32::from_rgba_unmultiplied(201, 157, 80, 92),
                             ))
-                            .corner_radius(egui::CornerRadius::same(4))
-                            .inner_margin(egui::Margin::symmetric(6, 4))
+                            .corner_radius(egui::CornerRadius::same(5))
+                            .inner_margin(egui::Margin::symmetric(8, 5))
                             .show(ui, |ui| {
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(meta.tradeoff_summary)
-                                            .size(10.0)
+                                            .size(12.5)
                                             .color(egui::Color32::from_rgb(232, 198, 130)),
                                     )
                                     .wrap(),
@@ -1485,7 +1562,7 @@ pub(crate) fn draw_tab_government(
                                 } else {
                                     format!("Intervallo: {} giorni", meta.cooldown_days)
                                 })
-                                .size(10.0)
+                                .size(12.5)
                                 .color(if on_cooldown {
                                     crate::theme::ACCENT_AMBER
                                 } else {
@@ -1577,15 +1654,14 @@ pub(crate) fn draw_tab_government(
                             ui.vertical(|ui| {
                                 ui.label(
                                     egui::RichText::new("Rapporto Intelligence Estero")
-                                        .size(12.5)
-                                        .strong()
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 16.0))
                                         .color(crate::theme::TEXT_PRIMARY),
                                 );
                                 ui.label(
                                     egui::RichText::new(
                                         "Briefing riservato dal Ministro Intelligence su stabilità, conflitti, sanzioni, blocco e dossier.",
                                     )
-                                    .size(10.0)
+                                    .size(13.0)
                                     .color(crate::theme::TEXT_SECONDARY),
                                 );
                             });
@@ -1597,8 +1673,7 @@ pub(crate) fn draw_tab_government(
                                             "{:.0} CP",
                                             cabinet::INTEL_REPORT_COST_CP
                                         ))
-                                        .size(10.0)
-                                        .strong()
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
                                         .color(if intel_enough_cp {
                                             crate::theme::ACCENT_BRASS
                                         } else {
@@ -1658,7 +1733,7 @@ pub(crate) fn draw_tab_government(
                                 .show(ui, |ui| {
                                     ui.label(
                                         egui::RichText::new(report)
-                                            .size(10.5)
+                                            .size(13.0)
                                             .color(crate::theme::TEXT_PRIMARY),
                                     );
                                 });
@@ -1680,15 +1755,14 @@ pub(crate) fn draw_tab_government(
                         ui.vertical(|ui| {
                             ui.label(
                                 egui::RichText::new("Recluta Tecnico Indipendente")
-                                    .size(12.5)
-                                    .strong()
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 16.0))
                                     .color(crate::theme::TEXT_PRIMARY),
                             );
                             ui.label(
                                 egui::RichText::new(
                                     "Inserisce nell’Archivio Politici un profilo tecnico ad alta competenza (accademia, banche centrali, alta amministrazione) pronto per la nomina ministeriale.",
                                 )
-                                .size(10.0)
+                                .size(13.0)
                                 .color(crate::theme::TEXT_SECONDARY),
                             );
                         });
@@ -1868,36 +1942,43 @@ pub(crate) fn draw_tab_government(
                     .inner_margin(egui::Margin::symmetric(7, 5))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            draw_politician_portrait(ui, person, 46.0);
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            draw_politician_portrait_in_roster(
+                                ui,
+                                person,
+                                &player.politicians,
+                                Some(&player.iso_num),
+                                82.0,
+                            );
                             ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         egui::RichText::new(person.full_name())
-                                            .size(12.0)
-                                            .strong()
+                                            .font(crate::theme::font_ui_bold(ui.ctx(), 16.5))
                                             .color(crate::theme::TEXT_PRIMARY),
                                     );
                                     draw_party_pill(ui, &player, person);
                                 });
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
-                                        egui::RichText::new(role_badge).size(10.0).strong().color(
-                                            if in_cabinet {
+                                        egui::RichText::new(role_badge)
+                                            .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
+                                            .color(if in_cabinet {
                                                 crate::theme::ACCENT_BRASS
                                             } else {
                                                 crate::theme::TEXT_SECONDARY
-                                            },
-                                        ),
+                                            }),
                                     );
                                     ui.label(
                                         egui::RichText::new("·")
-                                            .size(10.0)
+                                            .size(13.0)
                                             .color(crate::theme::TEXT_MUTED),
                                     );
                                     ui.label(
                                         egui::RichText::new(&person.ideology_label)
-                                            .size(10.0)
-                                            .color(crate::theme::TEXT_MUTED),
+                                            .size(13.0)
+                                            .color(crate::theme::TEXT_SECONDARY),
                                     );
                                 });
                                 ui.label(
@@ -1908,25 +1989,20 @@ pub(crate) fn draw_tab_government(
                                         person.integrity,
                                         person.loyalty
                                     ))
-                                    .size(9.5)
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
                                     .color(crate::theme::TEXT_MUTED),
                                 );
+                                if theme::button(
+                                    ui,
+                                    "Apri Dossier",
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Small,
+                                )
+                                .clicked()
+                                {
+                                    gov_ui.dossier = Some(person.id.clone());
+                                }
                             });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if theme::button(
-                                        ui,
-                                        "Apri Dossier",
-                                        ButtonVariant::Secondary,
-                                        ButtonSize::Small,
-                                    )
-                                    .clicked()
-                                    {
-                                        gov_ui.dossier = Some(person.id.clone());
-                                    }
-                                },
-                            );
                         });
                     });
                 ui.add_space(3.0);
@@ -1966,7 +2042,7 @@ pub(crate) fn draw_tab_government(
         let mut close_modal = false;
         let ctx = ui.ctx().clone();
         let screen = ctx.viewport_rect();
-        let width = 520.0_f32.min(screen.width() - 32.0).max(320.0);
+        let width = 640.0_f32.min(screen.width() - 32.0).max(340.0);
         let scroll_h = (screen.height() - 240.0).max(160.0);
         let backdrop_resp = backdrop(&ctx, "appoint-backdrop", 176);
         if backdrop_resp.clicked() {
@@ -2081,21 +2157,31 @@ pub(crate) fn draw_tab_government(
                             .show(ui, |ui| {
                                 ui.label(
                                     egui::RichText::new(format!("Costo nomina: {:.0} CP", cost))
-                                        .size(10.5)
-                                        .strong()
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 14.0))
                                         .color(crate::theme::ACCENT_BRASS),
                                 );
                                 if let Some(incumbent) = &incumbent {
                                     ui.horizontal(|ui| {
-                                        draw_politician_portrait(ui, incumbent, 40.0);
+                                        ui.spacing_mut().item_spacing.x = 12.0;
+                                        draw_politician_portrait_in_roster(
+                                            ui,
+                                            incumbent,
+                                            &player.politicians,
+                                            Some(&player.iso_num),
+                                            76.0,
+                                        );
                                         ui.vertical(|ui| {
-                                            ui.label(incumbent.full_name());
+                                            ui.label(
+                                                egui::RichText::new(incumbent.full_name())
+                                                    .font(crate::theme::font_ui_bold(ui.ctx(), 16.5))
+                                                    .color(crate::theme::TEXT_PRIMARY),
+                                            );
                                             ui.label(
                                                 egui::RichText::new(format!(
                                                     "Comp {:.0} · Lealtà {:.0}",
                                                     incumbent.competence, incumbent.loyalty
                                                 ))
-                                                .size(10.0)
+                                                .size(13.0)
                                                 .color(crate::theme::TEXT_SECONDARY),
                                             );
                                         });
@@ -2159,24 +2245,38 @@ pub(crate) fn draw_tab_government(
                                             .inner_margin(egui::Margin::symmetric(6, 4))
                                             .show(ui, |ui| {
                                                 ui.horizontal(|ui| {
-                                                    draw_politician_portrait(ui, person, 36.0);
+                                                    ui.spacing_mut().item_spacing.x = 12.0;
+                                                    draw_politician_portrait_in_roster(
+                                                        ui,
+                                                        person,
+                                                        &player.politicians,
+                                                        Some(&player.iso_num),
+                                                        72.0,
+                                                    );
                                                     ui.vertical(|ui| {
                                                         ui.horizontal_wrapped(|ui| {
                                                             ui.label(
                                                                 egui::RichText::new(
                                                                     person.full_name(),
                                                                 )
-                                                                .size(11.5)
-                                                                .strong()
+                                                                .font(crate::theme::font_ui_bold(
+                                                                    ui.ctx(),
+                                                                    15.5,
+                                                                ))
                                                                 .color(crate::theme::TEXT_PRIMARY),
                                                             );
                                                             draw_party_pill(ui, &player, person);
                                                             if person.in_scandal {
                                                                 ui.label(
-                                                        egui::RichText::new("Scandalo")
-                                                            .size(9.5)
-                                                            .color(crate::theme::ACCENT_CRIMSON),
-                                                    );
+                                                                    egui::RichText::new("Scandalo")
+                                                                        .font(crate::theme::font_ui_bold(
+                                                                            ui.ctx(),
+                                                                            12.0,
+                                                                        ))
+                                                                        .color(
+                                                                            crate::theme::ACCENT_CRIMSON,
+                                                                        ),
+                                                                );
                                                             }
                                                         });
                                                         ui.label(
@@ -2186,7 +2286,7 @@ pub(crate) fn draw_tab_government(
                                                                 person.competence,
                                                                 score
                                                             ))
-                                                            .size(9.5)
+                                                            .size(13.0)
                                                             .color(crate::theme::TEXT_SECONDARY),
                                                         );
                                                         ui.horizontal_wrapped(|ui| {
@@ -2298,7 +2398,7 @@ pub(crate) fn draw_tab_government(
             let mut open_replace = None;
             let ctx = ui.ctx().clone();
             let screen = ctx.viewport_rect();
-            let width = 600.0_f32.min(screen.width() - 32.0).max(320.0);
+            let width = 720.0_f32.min(screen.width() - 32.0).max(360.0);
             let scroll_h = (screen.height() - 200.0).max(160.0);
             let backdrop_resp = backdrop(&ctx, "dossier-backdrop", 176);
             if backdrop_resp.clicked() {
@@ -2414,24 +2514,30 @@ pub(crate) fn draw_tab_government(
                                 .max_height(scroll_h)
                                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        draw_politician_portrait(ui, &person, 88.0);
+                        ui.spacing_mut().item_spacing.x = 16.0;
+                        draw_politician_portrait_in_roster(
+                            ui,
+                            &person,
+                            &player.politicians,
+                            Some(&player.iso_num),
+                            160.0,
+                        );
                         ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
                             ui.label(
                                 egui::RichText::new(person.full_name())
-                                    .size(18.0)
-                                    .strong()
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 23.0))
                                     .color(crate::theme::TEXT_PRIMARY),
                             );
                             ui.label(
                                 egui::RichText::new(role_heading)
-                                    .size(12.0)
-                                    .strong()
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 15.5))
                                     .color(crate::theme::ACCENT_BRASS),
                             );
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(
                                     egui::RichText::new(party_name)
-                                        .size(10.5)
+                                        .size(13.5)
                                         .color(crate::theme::TEXT_SECONDARY),
                                 );
                                 draw_ideology_pill(ui, &person.ideology_label);
@@ -2442,7 +2548,7 @@ pub(crate) fn draw_tab_government(
                                         "Età: {} anni · {} · In carica: {}g",
                                         person.age, person.birthplace, person.tenure_days
                                     ))
-                                    .size(10.5)
+                                    .size(13.5)
                                     .color(crate::theme::TEXT_SECONDARY),
                                 );
                             } else {
@@ -2451,7 +2557,7 @@ pub(crate) fn draw_tab_government(
                                         "Età: {} anni · {}",
                                         person.age, person.birthplace
                                     ))
-                                    .size(10.5)
+                                    .size(13.5)
                                     .color(crate::theme::TEXT_SECONDARY),
                                 );
                             }
@@ -2527,26 +2633,26 @@ pub(crate) fn draw_tab_government(
                     egui::Frame::new()
                         .fill(crate::theme::BG_INPUT)
                         .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE))
-                        .corner_radius(egui::CornerRadius::same(5))
-                        .inner_margin(egui::Margin::same(6))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(10))
                         .show(ui, |ui| {
                             ui.label(
                                 egui::RichText::new(&person.bio)
-                                    .size(11.0)
+                                    .size(14.0)
                                     .color(crate::theme::TEXT_PRIMARY),
                             );
-                            ui.add_space(3.0);
+                            ui.add_space(4.0);
                             ui.label(
                                 egui::RichText::new(&person.background)
-                                    .size(10.5)
+                                    .size(13.5)
                                     .color(crate::theme::TEXT_SECONDARY),
                             );
                         });
+                    ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new("VALUTAZIONE PROFILO ISTITUZIONALE")
-                            .size(9.5)
-                            .strong()
-                            .color(crate::theme::TEXT_SECONDARY),
+                            .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
+                            .color(crate::theme::ACCENT_BRASS),
                     );
                     draw_dossier_stat_row(
                         ui,
@@ -2595,8 +2701,7 @@ pub(crate) fn draw_tab_government(
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         egui::RichText::new(meta.label)
-                                            .size(12.0)
-                                            .strong()
+                                            .font(crate::theme::font_ui_bold(ui.ctx(), 15.0))
                                             .color(crate::theme::TEXT_PRIMARY),
                                     );
                                     ui.with_layout(
@@ -2604,13 +2709,15 @@ pub(crate) fn draw_tab_government(
                                         |ui| {
                                             egui::Frame::new()
                                                 .fill(bg)
-                                                .corner_radius(egui::CornerRadius::same(3))
-                                                .inner_margin(egui::Margin::symmetric(4, 0))
+                                                .corner_radius(egui::CornerRadius::same(4))
+                                                .inner_margin(egui::Margin::symmetric(6, 2))
                                                 .show(ui, |ui| {
                                                     ui.label(
                                                         egui::RichText::new(tone_label)
-                                                            .size(8.5)
-                                                            .strong()
+                                                            .font(crate::theme::font_ui_bold(
+                                                                ui.ctx(),
+                                                                11.5,
+                                                            ))
                                                             .color(color),
                                                     );
                                                 });
@@ -2619,13 +2726,12 @@ pub(crate) fn draw_tab_government(
                                 });
                                 ui.label(
                                     egui::RichText::new(meta.description)
-                                        .size(10.5)
+                                        .size(13.5)
                                         .color(crate::theme::TEXT_SECONDARY),
                                 );
                                 ui.label(
                                     egui::RichText::new(meta.effects_summary)
-                                        .size(10.0)
-                                        .strong()
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
                                         .color(color),
                                 );
                             });

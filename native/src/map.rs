@@ -1368,11 +1368,12 @@ fn generate_terrain_image(countries: &[CountryShape]) -> Image {
                     (43.0 * sea_shade + wave * 0.85).clamp(26.0, 72.0),
                     (58.0 * sea_shade + wave).clamp(36.0, 90.0),
                 );
+                // Calm, refined deep maritime coastal shelf (eliminates overly bright
+                // cyan shoreline halo along Libya, Tunisia & Mediterranean coasts).
                 let shelf: Option<((f64, f64, f64), f64)> = match dist[idx] {
-                    1 => Some(((86.0, 124.0, 144.0), 0.5)),
-                    2 => Some(((64.0, 98.0, 120.0), 0.38)),
-                    3 => Some(((48.0, 76.0, 96.0), 0.28)),
-                    4 => Some(((48.0, 76.0, 96.0), 0.18)),
+                    1 => Some(((40.0, 60.0, 78.0), 0.24)),
+                    2 => Some(((35.0, 52.0, 68.0), 0.15)),
+                    3 => Some(((31.0, 47.0, 62.0), 0.08)),
                     _ => None,
                 };
                 if let Some(((sr, sg, sb), a)) = shelf {

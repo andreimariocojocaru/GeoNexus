@@ -483,13 +483,13 @@ fn switch_map_view_clears_hover_but_keeps_selection() {
 
 #[test]
 fn floating_shell_geometry_matches_web_clamps_and_offsets() {
-    assert_eq!(drawer_width(1000.0), 500.0);
-    assert!((drawer_width(1400.0) - 532.0).abs() < 0.01);
-    assert_eq!(drawer_width(1600.0), 600.0);
-    assert_eq!(drawer_width(1920.0), 600.0);
-    assert_eq!(inspector_width(900.0), 324.0);
-    assert_eq!(inspector_width(1000.0), 356.0);
-    assert_eq!(inspector_width(1920.0), 356.0);
+    assert_eq!(drawer_width(1000.0), 540.0);
+    assert!((drawer_width(1400.0) - 560.0).abs() < 0.01);
+    assert_eq!(drawer_width(1600.0), 640.0);
+    assert_eq!(drawer_width(1920.0), 660.0);
+    assert_eq!(inspector_width(900.0), 348.0);
+    assert_eq!(inspector_width(1000.0), 400.0);
+    assert_eq!(inspector_width(1920.0), 400.0);
     assert_eq!(rail_area_offset(), [12.0, 78.0]);
     assert_eq!(drawer_area_offset(), [118.0, 78.0]);
     assert_eq!(dock_area_offset(), [-14.0, -48.0]);
@@ -1179,6 +1179,14 @@ fn hoi4_cartographic_fonts_seas_and_city_labels_render_cleanly() {
     assert!(city_label_font(12.0, true) >= 12.5);
     assert!(city_label_font(12.0, false) >= 11.5);
     assert!(city_label_font(12.0, true) > city_label_font(12.0, false));
+
+    // Country labels on 2D map and 3D globe use uppercase Italian names, never English GeoJSON names.
+    assert_eq!(hoi4_country_label("380", "Italy"), "ITALIA");
+    assert_eq!(hoi4_country_label("250", "France"), "FRANCIA");
+    assert_eq!(hoi4_country_label("724", "Spain"), "SPAGNA");
+    assert_eq!(hoi4_country_label("348", "Hungary"), "UNGHERIA");
+    assert_eq!(hoi4_country_label("642", "Romania"), "ROMANIA");
+    assert_eq!(hoi4_country_label("304", "Greenland"), "GROENLANDIA");
 
     let (small_f, small_s) = country_label_style("ITALIA", 11.0, 75.0);
     let (wide_f, wide_s) = country_label_style("RUSSIA", 11.0, 420.0);

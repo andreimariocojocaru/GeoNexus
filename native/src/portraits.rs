@@ -1,61 +1,104 @@
-//! Real portrait assets and the native port of `src/data/portraitRegistry.ts`.
+//! High-definition studio portrait assets and zero-duplicate roster resolver.
 //!
-//! The 23 web portraits (`src/assets/portraits/*.jpg`, 320x320) are converted
-//! to raw RGBA8888 160x160 files in `assets/portraits_rgba/` by
-//! `scripts/generate-portraits-rgba.ps1`. They are embedded with
-//! `include_bytes!` so the native binary needs no runtime image decoder.
-//! Resolution follows the web priority: direct `portrait_key`, curated ID
-//! overrides, uniform/intelligence roles, regional/gender pools with home
-//! exclusions and deterministic hashing, then a gender fallback. CSS filters
-//! (`filterCss`) are dropped: egui does not apply post-process filters.
+//! Embedded as lossless HD PNG files (`>= 512x512`) in `assets/portraits_hd/`
+//! via `include_bytes!` and decoded lazily on demand through Bevy's built-in
+//! PNG decoder (`bevy::image::Image::from_buffer`), requiring zero extra Cargo
+//! dependencies. Resolution follows direct `portrait_key`, curated overrides,
+//! uniform/intelligence roles, and a zero-duplicate per-nation roster pass so
+//! cabinet ministers, opposition leaders, and reserves in the same nation do
+//! not repeat faces while distinct assets of their gender remain available.
 
+use std::collections::{HashMap, HashSet};
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{CompressedImageFormats, ImageFormat, ImageSampler, ImageType};
 use bevy_egui::egui;
 
 use crate::cabinet::{Ministry, Politician};
 use crate::politicians::{hash_string, Gender};
 
-pub const PORTRAIT_SIZE: usize = 160;
-pub const PORTRAIT_RGBA_LEN: usize = PORTRAIT_SIZE * PORTRAIT_SIZE * 4;
+#[cfg(test)]
+pub const PORTRAIT_MIN_HD_SIZE: usize = 512;
 
 pub struct PortraitAsset {
     pub key: &'static str,
-    pub rgba: &'static [u8],
+    pub png: &'static [u8],
 }
 
 macro_rules! portrait {
     ($key:literal) => {
         PortraitAsset {
             key: $key,
-            rgba: include_bytes!(concat!("../assets/portraits_rgba/", $key, ".rgba")),
+            png: include_bytes!(concat!("../assets/portraits_hd/", $key, ".png")),
         }
     };
 }
 
-/// All 23 portrait assets, sorted by key (same order as JS `Object.keys().sort()`).
-pub static PORTRAIT_ASSETS: [PortraitAsset; 23] = [
+/// All 63 embedded HD studio portrait assets, sorted by key.
+pub static PORTRAIT_ASSETS: [PortraitAsset; 63] = [
+    portrait!("ar_president"),
+    portrait!("bg_president"),
+    portrait!("bo_president"),
+    portrait!("br_president"),
+    portrait!("by_president"),
     portrait!("cn_president"),
     portrait!("de_chancellor"),
+    portrait!("ec_president"),
+    portrait!("es_pm"),
     portrait!("fr_president"),
     portrait!("it_defense"),
     portrait!("it_economy"),
     portrait!("it_energy"),
     portrait!("it_foreign"),
+    portrait!("it_health"),
     portrait!("it_intel"),
     portrait!("it_interior"),
+    portrait!("it_justice"),
+    portrait!("it_opp_avs"),
+    portrait!("it_opp_az"),
+    portrait!("it_opp_m5s"),
     portrait!("it_opposition"),
     portrait!("it_premier"),
+    portrait!("it_res_fdi"),
+    portrait!("it_res_lega"),
+    portrait!("it_res_pd"),
+    portrait!("it_tech_energy"),
+    portrait!("kg_president"),
+    portrait!("kz_president"),
+    portrait!("mil_m_1"),
+    portrait!("pl_pm"),
     portrait!("pool_f_1"),
     portrait!("pool_f_2"),
     portrait!("pool_f_3"),
+    portrait!("pool_f_af_1"),
+    portrait!("pool_f_ea_1"),
+    portrait!("pool_f_ea_2"),
+    portrait!("pool_f_eu_1"),
+    portrait!("pool_f_eu_2"),
+    portrait!("pool_f_eu_3"),
+    portrait!("pool_f_eu_4"),
+    portrait!("pool_f_lat_1"),
+    portrait!("pool_f_mena_1"),
+    portrait!("pool_f_sa_1"),
+    portrait!("pool_f_slav_1"),
+    portrait!("pool_f_slav_2"),
+    portrait!("pool_f_slav_3"),
     portrait!("pool_m_1"),
     portrait!("pool_m_2"),
     portrait!("pool_m_3"),
     portrait!("pool_m_4"),
     portrait!("pool_m_5"),
     portrait!("pool_m_6"),
+    portrait!("pool_m_sa_1"),
+    portrait!("py_president"),
+    portrait!("ro_president"),
     portrait!("ru_president"),
+    portrait!("tm_president"),
+    portrait!("tr_president"),
+    portrait!("ua_president"),
     portrait!("uk_pm"),
     portrait!("us_president"),
+    portrait!("ve_president"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,25 +111,229 @@ pub fn asset_for_key(key: &str) -> Option<&'static PortraitAsset> {
     PORTRAIT_ASSETS.iter().find(|asset| asset.key == key)
 }
 
-/// Returns (or loads once) the egui texture for `key`, cached in `ctx.data`.
-pub fn texture_for(ctx: &egui::Context, key: &str) -> Option<egui::TextureHandle> {
-    let id = egui::Id::new(("geonexus_portrait_texture", key));
-    if let Some(handle) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
-        return Some(handle);
-    }
-    let asset = asset_for_key(key)?;
-    if asset.rgba.len() != PORTRAIT_RGBA_LEN {
+/// Decodes an embedded PNG portrait into `[width, height]` and RGBA8888 bytes.
+pub fn decode_portrait_rgba(png: &[u8]) -> Option<([usize; 2], Vec<u8>)> {
+    let image = bevy::image::Image::from_buffer(
+        png,
+        ImageType::Format(ImageFormat::Png),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::Default,
+        RenderAssetUsages::MAIN_WORLD,
+    )
+    .ok()?;
+    let width = image.width() as usize;
+    let height = image.height() as usize;
+    let rgba = image.data?;
+    if width == 0 || height == 0 || rgba.len() != width * height * 4 {
         return None;
     }
-    let image =
-        egui::ColorImage::from_rgba_unmultiplied([PORTRAIT_SIZE, PORTRAIT_SIZE], asset.rgba);
+    Some(([width, height], rgba))
+}
+
+/// Lanczos-2 kernel (`a = 2`) for anti-aliased, razor-sharp downsampling.
+#[inline]
+fn lanczos2(x: f32) -> f32 {
+    let ax = x.abs();
+    if ax < 1e-6 {
+        return 1.0;
+    }
+    if ax >= 2.0 {
+        return 0.0;
+    }
+    let pix = std::f32::consts::PI * ax;
+    let sinc1 = pix.sin() / pix;
+    let pix2 = pix * 0.5;
+    let sinc2 = pix2.sin() / pix2;
+    sinc1 * sinc2
+}
+
+/// High-quality separable Lanczos-2 downsampler (`src >= dst`) eliminating the
+/// bilinear subsampling grain ("sgranatura") caused by egui's single-mip GPU
+/// textures when a 512x512 or 768x768 portrait is drawn at 78..160 physical px.
+pub fn downsample_rgba_lanczos2(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+) -> Vec<u8> {
+    if src_w == dst_w && src_h == dst_h {
+        return src.to_vec();
+    }
+    let scale_x = src_w as f32 / dst_w as f32;
+    let scale_y = src_h as f32 / dst_h as f32;
+    let filter_x = scale_x.max(1.0);
+    let filter_y = scale_y.max(1.0);
+    let radius_x = 2.0 * filter_x;
+    let radius_y = 2.0 * filter_y;
+
+    // Precompute horizontal tap windows once.
+    let mut x_taps: Vec<(usize, Vec<f32>)> = Vec::with_capacity(dst_w);
+    for dx in 0..dst_w {
+        let center = (dx as f32 + 0.5) * scale_x - 0.5;
+        let i_min = (center - radius_x).floor().max(0.0) as usize;
+        let i_max = (center + radius_x).ceil().min((src_w - 1) as f32) as usize;
+        let mut weights = Vec::with_capacity(i_max - i_min + 1);
+        let mut sum = 0.0f32;
+        for sx in i_min..=i_max {
+            let w = lanczos2((sx as f32 - center) / filter_x);
+            weights.push(w);
+            sum += w;
+        }
+        let inv = if sum.abs() > 1e-6 { 1.0 / sum } else { 1.0 };
+        for w in &mut weights {
+            *w *= inv;
+        }
+        x_taps.push((i_min, weights));
+    }
+
+    // Pass 1: horizontal filter (src_w x src_h -> dst_w x src_h in f32).
+    let mut temp = vec![0.0f32; src_h * dst_w * 4];
+    for sy in 0..src_h {
+        let src_row = sy * src_w * 4;
+        let tmp_row = sy * dst_w * 4;
+        for (dx, (i_min, weights)) in x_taps.iter().enumerate() {
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+            let mut a = 0.0f32;
+            for (k, &w) in weights.iter().enumerate() {
+                let off = src_row + (i_min + k) * 4;
+                r += f32::from(src[off]) * w;
+                g += f32::from(src[off + 1]) * w;
+                b += f32::from(src[off + 2]) * w;
+                a += f32::from(src[off + 3]) * w;
+            }
+            let out = tmp_row + dx * 4;
+            temp[out] = r;
+            temp[out + 1] = g;
+            temp[out + 2] = b;
+            temp[out + 3] = a;
+        }
+    }
+
+    // Precompute vertical tap windows once.
+    let mut y_taps: Vec<(usize, Vec<f32>)> = Vec::with_capacity(dst_h);
+    for dy in 0..dst_h {
+        let center = (dy as f32 + 0.5) * scale_y - 0.5;
+        let i_min = (center - radius_y).floor().max(0.0) as usize;
+        let i_max = (center + radius_y).ceil().min((src_h - 1) as f32) as usize;
+        let mut weights = Vec::with_capacity(i_max - i_min + 1);
+        let mut sum = 0.0f32;
+        for sy in i_min..=i_max {
+            let w = lanczos2((sy as f32 - center) / filter_y);
+            weights.push(w);
+            sum += w;
+        }
+        let inv = if sum.abs() > 1e-6 { 1.0 / sum } else { 1.0 };
+        for w in &mut weights {
+            *w *= inv;
+        }
+        y_taps.push((i_min, weights));
+    }
+
+    // Pass 2: vertical filter (dst_w x src_h -> dst_w x dst_h in u8).
+    let mut out = vec![0u8; dst_w * dst_h * 4];
+    for (dy, (i_min, weights)) in y_taps.iter().enumerate() {
+        let out_row = dy * dst_w * 4;
+        for dx in 0..dst_w {
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+            let mut a = 0.0f32;
+            for (k, &w) in weights.iter().enumerate() {
+                let off = (i_min + k) * dst_w * 4 + dx * 4;
+                r += temp[off] * w;
+                g += temp[off + 1] * w;
+                b += temp[off + 2] * w;
+                a += temp[off + 3] * w;
+            }
+            let dst = out_row + dx * 4;
+            out[dst] = r.round().clamp(0.0, 255.0) as u8;
+            out[dst + 1] = g.round().clamp(0.0, 255.0) as u8;
+            out[dst + 2] = b.round().clamp(0.0, 255.0) as u8;
+            out[dst + 3] = a.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
+/// Crisp mip-matched texture buckets (physical pixels) so GPU bilinear sampling
+/// always runs near 1.0x..1.35x with zero subsampling grain.
+const PORTRAIT_MIP_BUCKETS: [usize; 8] = [96, 128, 160, 208, 256, 384, 512, 768];
+
+fn pick_mip_bucket(physical_px: usize, src_size: usize) -> usize {
+    PORTRAIT_MIP_BUCKETS
+        .iter()
+        .copied()
+        .find(|&b| b >= physical_px)
+        .unwrap_or(src_size)
+        .min(src_size)
+}
+
+#[derive(Clone)]
+struct DecodedMaster {
+    dims: [usize; 2],
+    rgba: std::sync::Arc<Vec<u8>>,
+}
+
+fn decoded_master_for(ctx: &egui::Context, key: &str) -> Option<DecodedMaster> {
+    let id = egui::Id::new(("geonexus_portrait_hd_master", key));
+    if let Some(master) = ctx.data(|data| data.get_temp::<DecodedMaster>(id)) {
+        return Some(master);
+    }
+    let asset = asset_for_key(key)?;
+    let (dims, rgba) = decode_portrait_rgba(asset.png)?;
+    let master = DecodedMaster {
+        dims,
+        rgba: std::sync::Arc::new(rgba),
+    };
+    ctx.data_mut(|data| data.insert_temp(id, master.clone()));
+    Some(master)
+}
+
+/// Returns a display-size-matched, Lanczos-2 anti-aliased HD egui texture for
+/// `key` at logical `display_px`, eliminating bilinear grain at small/medium
+/// UI sizes while keeping full 512/768px resolution for large dossier frames.
+pub fn texture_for_size(
+    ctx: &egui::Context,
+    key: &str,
+    display_px: f32,
+) -> Option<egui::TextureHandle> {
+    let ppp = ctx.pixels_per_point().clamp(1.0, 4.0);
+    let phys = (display_px.max(32.0) * ppp).ceil() as usize;
+    let requested_bucket = PORTRAIT_MIP_BUCKETS
+        .iter()
+        .copied()
+        .find(|&b| b >= phys)
+        .unwrap_or(768);
+    let cache_id = egui::Id::new(("geonexus_portrait_mip_tex", key, requested_bucket));
+    if let Some(handle) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(cache_id)) {
+        return Some(handle);
+    }
+    let master = decoded_master_for(ctx, key)?;
+    let [src_w, src_h] = master.dims;
+    let target = pick_mip_bucket(phys, src_w.min(src_h));
+    let image = if target >= src_w && target >= src_h {
+        egui::ColorImage::from_rgba_unmultiplied([src_w, src_h], &master.rgba)
+    } else {
+        let scaled = downsample_rgba_lanczos2(&master.rgba, src_w, src_h, target, target);
+        egui::ColorImage::from_rgba_unmultiplied([target, target], &scaled)
+    };
     let handle = ctx.load_texture(
-        format!("portrait_{key}"),
+        format!("portrait_hd_{key}_{target}"),
         image,
         egui::TextureOptions::LINEAR,
     );
-    ctx.data_mut(|data| data.insert_temp(id, handle.clone()));
+    ctx.data_mut(|data| data.insert_temp(cache_id, handle.clone()));
     Some(handle)
+}
+
+/// Returns (or decodes and caches once) the full-resolution HD egui texture for `key`.
+#[allow(dead_code)]
+pub fn texture_for(ctx: &egui::Context, key: &str) -> Option<egui::TextureHandle> {
+    texture_for_size(ctx, key, 768.0)
 }
 
 // --- ISO numeric -> ISO2 and ISO2 -> region tables (web countryCatalog /
@@ -498,95 +745,229 @@ pub fn iso_num_from_politician_id(id: &str) -> Option<&str> {
 
 // --- Web resolver port ------------------------------------------------------
 
-const PINNED_PORTRAIT_KEYS: [&str; 9] = [
-    "it_premier",
-    "it_economy",
-    "it_foreign",
-    "it_defense",
-    "it_interior",
-    "it_energy",
-    "it_opposition",
-    "us_president",
+/// Flagship real-world / national Head of Government portraits that belong
+/// exclusively to their home country and must NEVER appear on another nation.
+const FLAGSHIP_LEADER_KEYS: [&str; 20] = [
+    "ar_president",
+    "bg_president",
+    "br_president",
+    "by_president",
+    "cn_president",
+    "de_chancellor",
+    "es_pm",
     "fr_president",
+    "it_premier",
+    "kg_president",
+    "kz_president",
+    "pl_pm",
+    "ro_president",
+    "ru_president",
+    "tm_president",
+    "tr_president",
+    "ua_president",
+    "uk_pm",
+    "us_president",
+    "ve_president",
 ];
 
-const PIN_FREE_FEMALE_DARK_FIRST: [&str; 3] = ["pool_f_1", "pool_f_3", "pool_f_2"];
-const PIN_FREE_FEMALE_EURO: [&str; 3] = ["pool_f_2", "pool_f_1", "pool_f_3"];
-const PIN_FREE_MALE_WESTERN: [&str; 9] = [
-    "pool_m_5",
-    "uk_pm",
-    "de_chancellor",
-    "pool_m_1",
-    "pool_m_2",
-    "pool_m_3",
-    "pool_m_4",
-    "pool_m_6",
-    "ru_president",
-];
-const PIN_FREE_MALE_SLAVIC: [&str; 9] = [
-    "ru_president",
-    "de_chancellor",
-    "uk_pm",
-    "pool_m_3",
-    "pool_m_6",
-    "pool_m_2",
-    "pool_m_1",
-    "pool_m_5",
-    "pool_m_4",
-];
-const PIN_FREE_MALE_DARK_WARM: [&str; 8] = [
-    "pool_m_4",
-    "pool_m_1",
-    "pool_m_2",
-    "pool_m_5",
-    "uk_pm",
-    "pool_m_3",
-    "de_chancellor",
-    "pool_m_6",
-];
-const PIN_FREE_MALE_EAST_ASIA: [&str; 8] = [
+const PINNED_PORTRAIT_KEYS: [&str; 37] = [
+    "ar_president",
+    "bg_president",
+    "bo_president",
+    "br_president",
+    "by_president",
     "cn_president",
-    "pool_m_5",
-    "pool_m_2",
-    "uk_pm",
-    "pool_m_1",
     "de_chancellor",
+    "ec_president",
+    "es_pm",
+    "fr_president",
+    "it_defense",
+    "it_economy",
+    "it_energy",
+    "it_foreign",
+    "it_health",
+    "it_intel",
+    "it_interior",
+    "it_justice",
+    "it_opp_avs",
+    "it_opp_az",
+    "it_opp_m5s",
+    "it_opposition",
+    "it_premier",
+    "it_res_fdi",
+    "it_res_lega",
+    "it_res_pd",
+    "it_tech_energy",
+    "kg_president",
+    "kz_president",
+    "pl_pm",
+    "py_president",
+    "ro_president",
+    "ru_president",
+    "tm_president",
+    "tr_president",
+    "ua_president",
+    "uk_pm",
+];
+
+fn is_flagship_leader(key: &str) -> bool {
+    FLAGSHIP_LEADER_KEYS.contains(&key)
+}
+
+const PIN_FREE_FEMALE_EURO: [&str; 12] = [
+    "pool_f_eu_1",
+    "pool_f_eu_2",
+    "pool_f_eu_3",
+    "pool_f_eu_4",
+    "pool_f_2",
+    "pool_f_slav_1",
+    "pool_f_slav_2",
+    "pool_f_slav_3",
+    "pool_f_lat_1",
+    "pool_f_mena_1",
+    "it_health",
+    "it_energy",
+];
+const PIN_FREE_FEMALE_SLAVIC: [&str; 12] = [
+    "pool_f_slav_1",
+    "pool_f_slav_2",
+    "pool_f_slav_3",
+    "pool_f_eu_1",
+    "pool_f_eu_4",
+    "pool_f_2",
+    "pool_f_eu_2",
+    "pool_f_eu_3",
+    "pool_f_mena_1",
+    "pool_f_lat_1",
+    "it_res_fdi",
+    "it_opp_az",
+];
+const PIN_FREE_MALE_WESTERN: [&str; 14] = [
+    "pool_m_2",
+    "pool_m_1",
+    "pool_m_6",
+    "bo_president",
+    "py_president",
+    "ec_president",
+    "it_res_pd",
+    "it_opp_avs",
+    "it_res_lega",
+    "it_economy",
+    "it_foreign",
+    "it_interior",
+    "it_justice",
+    "mil_m_1",
+];
+const PIN_FREE_MALE_SLAVIC: [&str; 14] = [
+    "pool_m_2",
+    "pool_m_1",
+    "it_res_lega",
+    "it_interior",
+    "it_justice",
+    "it_res_pd",
+    "py_president",
+    "bo_president",
+    "mil_m_1",
+    "it_economy",
+    "it_foreign",
+    "pool_m_6",
+    "it_opp_m5s",
     "pool_m_3",
+];
+const PIN_FREE_MALE_DARK_WARM: [&str; 14] = [
+    "pool_m_3",
+    "pool_m_sa_1",
+    "pool_m_5",
+    "pool_m_6",
+    "bo_president",
+    "ec_president",
+    "py_president",
+    "pool_m_1",
     "pool_m_4",
+    "pool_m_2",
+    "it_foreign",
+    "it_opp_avs",
+    "it_opp_m5s",
+    "mil_m_1",
+];
+const PIN_FREE_MALE_EAST_ASIA: [&str; 12] = [
+    "pool_m_4",
+    "pool_m_sa_1",
+    "pool_m_2",
+    "pool_m_1",
+    "pool_m_6",
+    "ec_president",
+    "bo_president",
+    "mil_m_1",
+    "pool_m_3",
+    "it_economy",
+    "it_foreign",
+    "it_res_pd",
 ];
 
 fn is_pinned(key: &str) -> bool {
-    PINNED_PORTRAIT_KEYS.contains(&key)
+    PINNED_PORTRAIT_KEYS.contains(&key) || key == "us_president" || key == "ve_president"
 }
 
-fn curated_override(id: &str) -> Option<(&'static str, bool)> {
-    match id {
-        "pol_380_justice" => Some(("de_chancellor", false)),
-        "pol_380_health" => Some(("pool_f_3", true)),
+/// Dedicated Head of Government portraits for major & neighboring countries so
+/// flagship leaders are unique in the world and neighboring nations never share
+/// the same Head of Government portrait.
+fn dedicated_head_portrait(iso_num: &str, gender: Gender) -> Option<&'static str> {
+    match (iso_num, gender) {
+        ("380", Gender::F) => Some("it_premier"),
+        ("840", Gender::M) => Some("us_president"),
+        ("250", Gender::M) => Some("fr_president"),
+        ("276", Gender::M) => Some("de_chancellor"),
+        ("826", Gender::M) => Some("uk_pm"),
+        ("643", Gender::M) => Some("ru_president"),
+        ("156", Gender::M) => Some("cn_president"),
+        // Turkey & Central Asia (explicitly distinct realistic portraits)
+        ("792", Gender::M) => Some("tr_president"),
+        ("795", Gender::M) => Some("tm_president"),
+        ("417", Gender::M) => Some("kg_president"),
+        ("398", Gender::M) => Some("kz_president"),
+        // Eastern Europe (distinct from Russia and from each other)
+        ("804", Gender::M) => Some("ua_president"),
+        ("112", Gender::M) => Some("by_president"),
+        ("642", Gender::M) => Some("ro_president"),
+        ("100", Gender::M) => Some("bg_president"),
+        ("616", Gender::M) => Some("pl_pm"),
+        // Western Europe & Latin America major powers
+        ("724", Gender::M) => Some("es_pm"),
+        ("076", Gender::M) => Some("br_president"),
+        ("032", Gender::M) => Some("ar_president"),
+        ("862", Gender::M) => Some("ve_president"),
+        // Bolivia, Paraguay, Ecuador: dedicated portraits for BOTH genders
+        ("068", Gender::M) => Some("bo_president"),
+        ("600", Gender::M) => Some("py_president"),
+        ("218", Gender::M) => Some("ec_president"),
+        ("068", Gender::F) => Some("pool_f_lat_1"),
+        ("600", Gender::F) => Some("pool_f_eu_2"),
+        ("218", Gender::F) => Some("pool_f_mena_1"),
         _ => None,
     }
 }
 
-fn home_exclusions(iso2: Option<&str>) -> &'static [&'static str] {
-    match iso2.unwrap_or("").trim().to_ascii_uppercase().as_str() {
-        "IT" => &[
-            "pool_f_1", "pool_f_2", "pool_m_1", "pool_m_2", "pool_m_3", "pool_m_4", "it_intel",
-        ],
-        "US" => &["pool_m_6", "us_president"],
-        "FR" => &["pool_m_5", "fr_president"],
-        "GB" => &["uk_pm"],
-        "DE" => &["de_chancellor"],
-        "RU" => &["ru_president"],
-        "CN" => &["cn_president"],
-        _ => &[],
+fn curated_override(id: &str) -> Option<(&'static str, bool)> {
+    match id {
+        // Every single one of Italy's 17 politicians has a bespoke HD portrait.
+        "pol_380_health" => Some(("it_health", false)),
+        "pol_380_justice" => Some(("it_justice", false)),
+        "pol_380_opp_m5s" => Some(("it_opp_m5s", false)),
+        "pol_380_res_lega" => Some(("it_res_lega", false)),
+        "pol_380_opp_az" => Some(("it_opp_az", false)),
+        "pol_380_opp_avs" => Some(("it_opp_avs", false)),
+        "pol_380_res_fdi" => Some(("it_res_fdi", false)),
+        "pol_380_res_pd" => Some(("it_res_pd", false)),
+        "pol_380_tech_energy" => Some(("it_tech_energy", false)),
+        _ => None,
     }
 }
 
-fn keep_allowed(keys: &[&'static str], iso2: Option<&str>) -> Vec<&'static str> {
-    let excluded = home_exclusions(iso2);
+fn keep_allowed(keys: &[&'static str], _iso2: Option<&str>) -> Vec<&'static str> {
     let mut out = Vec::new();
     for key in keys {
-        if asset_for_key(key).is_some() && !excluded.contains(key) && !out.contains(key) {
+        if asset_for_key(key).is_some() && !is_flagship_leader(key) && !out.contains(key) {
             out.push(*key);
         }
     }
@@ -599,36 +980,73 @@ struct RegionalPools {
     military: Vec<&'static str>,
 }
 
-/// Port of `buildRegionalPools` for the 23 assets that exist in the native
-/// build: regional `eu_*`/`slav_*`/etc. lists are empty, `mil_m_*`/`mil_f_*`
-/// are absent, so male uniform roles fall back to `it_intel` and female
-/// uniform roles have no military asset.
+/// Regional & gender pool ordering across all 47 verified HD studio portraits.
 fn build_regional_pools(region: Region, gender: Gender, iso2: Option<&str>) -> RegionalPools {
     let military = if gender == Gender::F {
         Vec::new()
     } else {
-        keep_allowed(&["it_intel"], iso2)
+        keep_allowed(&["mil_m_1", "it_defense", "it_intel"], iso2)
     };
 
     if gender == Gender::F {
-        let keys: Vec<&'static str> = match region {
-            Region::Eu | Region::Slav => keep_allowed(&PIN_FREE_FEMALE_EURO, iso2),
-            Region::Ea | Region::Af => keep_allowed(&["pool_f_1", "pool_f_3"], iso2),
-            Region::Sa | Region::Mena => keep_allowed(&["pool_f_1", "pool_f_3"], iso2),
-            Region::Lat => keep_allowed(&["pool_f_3", "pool_f_1"], iso2),
+        let ordered: &[&'static str] = match region {
+            Region::Eu => &PIN_FREE_FEMALE_EURO,
+            Region::Slav => &PIN_FREE_FEMALE_SLAVIC,
+            Region::Ea => &[
+                "pool_f_ea_1",
+                "pool_f_ea_2",
+                "pool_f_1",
+                "pool_f_sa_1",
+                "pool_f_3",
+                "pool_f_mena_1",
+                "pool_f_eu_1",
+                "pool_f_eu_2",
+            ],
+            Region::Sa => &[
+                "pool_f_sa_1",
+                "pool_f_3",
+                "pool_f_mena_1",
+                "pool_f_ea_1",
+                "pool_f_ea_2",
+                "pool_f_1",
+                "pool_f_lat_1",
+                "pool_f_eu_2",
+            ],
+            Region::Mena => &[
+                "pool_f_mena_1",
+                "pool_f_lat_1",
+                "pool_f_sa_1",
+                "pool_f_3",
+                "pool_f_eu_2",
+                "pool_f_eu_4",
+                "pool_f_eu_3",
+                "pool_f_slav_2",
+            ],
+            Region::Af => &[
+                "pool_f_af_1",
+                "pool_f_sa_1",
+                "pool_f_3",
+                "pool_f_mena_1",
+                "pool_f_lat_1",
+                "pool_f_ea_2",
+                "pool_f_eu_2",
+                "pool_f_2",
+            ],
+            Region::Lat => &[
+                "pool_f_lat_1",
+                "pool_f_mena_1",
+                "pool_f_eu_2",
+                "pool_f_eu_4",
+                "pool_f_eu_3",
+                "pool_f_slav_2",
+                "pool_f_3",
+                "pool_f_2",
+            ],
         };
-        // cabinet retains the dark-first ordering and wraps the same three
-        // female pools (regional women are mirrored across cabinets).
-        let cabinet = match region {
-            Region::Eu | Region::Slav => keep_allowed(&PIN_FREE_FEMALE_EURO, iso2),
-            Region::Ea | Region::Af => keep_allowed(&PIN_FREE_FEMALE_DARK_FIRST, iso2),
-            Region::Sa | Region::Mena | Region::Lat => {
-                keep_allowed(&PIN_FREE_FEMALE_DARK_FIRST, iso2)
-            }
-        };
+        let keys = keep_allowed(ordered, iso2);
         return RegionalPools {
-            primary: keys,
-            cabinet,
+            primary: keys.clone(),
+            cabinet: keys,
             military,
         };
     }
@@ -639,27 +1057,80 @@ fn build_regional_pools(region: Region, gender: Gender, iso2: Option<&str>) -> R
             keep_allowed(&PIN_FREE_MALE_WESTERN, iso2),
         ),
         Region::Slav => (
-            keep_allowed(&["ru_president", "de_chancellor", "uk_pm"], iso2),
+            keep_allowed(&PIN_FREE_MALE_SLAVIC, iso2),
             keep_allowed(&PIN_FREE_MALE_SLAVIC, iso2),
         ),
         Region::Ea => (
-            keep_allowed(&["cn_president"], iso2),
+            keep_allowed(&PIN_FREE_MALE_EAST_ASIA, iso2),
             keep_allowed(&PIN_FREE_MALE_EAST_ASIA, iso2),
         ),
         Region::Sa => (
-            keep_allowed(&["pool_m_4", "pool_m_1", "pool_m_2"], iso2),
+            keep_allowed(
+                &[
+                    "pool_m_sa_1",
+                    "pool_m_3",
+                    "pool_m_1",
+                    "pool_m_6",
+                    "pool_m_4",
+                    "pool_m_5",
+                    "pool_m_2",
+                    "mil_m_1",
+                ],
+                iso2,
+            ),
             keep_allowed(&PIN_FREE_MALE_DARK_WARM, iso2),
         ),
         Region::Mena => (
-            keep_allowed(&["pool_m_4", "pool_m_1", "pool_m_2"], iso2),
+            keep_allowed(
+                &[
+                    "pool_m_3",
+                    "pool_m_1",
+                    "pool_m_sa_1",
+                    "pool_m_6",
+                    "pool_m_4",
+                    "pool_m_5",
+                    "pool_m_2",
+                    "mil_m_1",
+                ],
+                iso2,
+            ),
             keep_allowed(&PIN_FREE_MALE_DARK_WARM, iso2),
         ),
         Region::Af => (
-            keep_allowed(&["pool_m_4", "pool_m_1", "pool_m_5"], iso2),
+            keep_allowed(
+                &[
+                    "pool_m_5",
+                    "pool_m_3",
+                    "pool_m_sa_1",
+                    "pool_m_1",
+                    "pool_m_6",
+                    "pool_m_4",
+                    "pool_m_2",
+                    "mil_m_1",
+                ],
+                iso2,
+            ),
             keep_allowed(&PIN_FREE_MALE_DARK_WARM, iso2),
         ),
         Region::Lat => (
-            keep_allowed(&["pool_m_1", "pool_m_4", "pool_m_5", "pool_m_2"], iso2),
+            keep_allowed(
+                &[
+                    "bo_president",
+                    "py_president",
+                    "ec_president",
+                    "pool_m_6",
+                    "pool_m_1",
+                    "pool_m_3",
+                    "pool_m_2",
+                    "pool_m_sa_1",
+                    "it_foreign",
+                    "it_economy",
+                    "it_opp_m5s",
+                    "pool_m_5",
+                    "mil_m_1",
+                ],
+                iso2,
+            ),
             keep_allowed(&PIN_FREE_MALE_DARK_WARM, iso2),
         ),
     };
@@ -711,7 +1182,13 @@ fn is_female_fallback_key(key: &str) -> bool {
     key.contains("_f_")
         || matches!(
             key,
-            "it_premier" | "it_opposition" | "it_energy" | "it_health"
+            "it_premier"
+                | "it_opposition"
+                | "it_energy"
+                | "it_health"
+                | "it_opp_az"
+                | "it_res_fdi"
+                | "it_tech_energy"
         )
 }
 
@@ -720,18 +1197,22 @@ fn emergency_fallback_pool(gender: Gender) -> Vec<&'static str> {
     let matching: Vec<&'static str> = PORTRAIT_ASSETS
         .iter()
         .map(|asset| asset.key)
-        .filter(|key| is_female_fallback_key(key) == want_female)
+        .filter(|key| is_female_fallback_key(key) == want_female && !is_flagship_leader(key))
         .collect();
     if matching.is_empty() {
-        PORTRAIT_ASSETS.iter().map(|asset| asset.key).collect()
+        PORTRAIT_ASSETS
+            .iter()
+            .map(|asset| asset.key)
+            .filter(|key| is_female_fallback_key(key) == want_female)
+            .collect()
     } else {
         matching
     }
 }
 
-/// Resolves a politician to one of the 23 embedded portraits. `iso_num` is the
-/// 3-digit ISO numeric code (e.g. `"380"`); when absent it is inferred from
-/// ids like `pol_380_*`, mirroring `inferIso2FromPoliticianId` on the web.
+/// Resolves a politician to one of the 63 embedded HD portraits. `iso_num` is
+/// the 3-digit ISO numeric code (e.g. `"380"`); when absent it is inferred
+/// from ids like `pol_380_*`.
 pub fn resolve_portrait(person: &Politician, iso_num: Option<&str>) -> ResolvedPortrait {
     // 1. Direct handcrafted `portrait_key` match.
     if let Some(key) = person.portrait_key.as_deref() {
@@ -744,7 +1225,7 @@ pub fn resolve_portrait(person: &Politician, iso_num: Option<&str>) -> ResolvedP
         }
     }
 
-    // 2. Curated per-character assignment (Italy Justice & Health ministers).
+    // 2. Curated per-character assignment (Italy cabinet/opposition/reserves).
     if let Some((key, mirror)) = curated_override(&person.id) {
         if let Some(asset) = asset_for_key(key) {
             return ResolvedPortrait {
@@ -756,6 +1237,20 @@ pub fn resolve_portrait(person: &Politician, iso_num: Option<&str>) -> ResolvedP
 
     let inferred_iso_num = iso_num_from_politician_id(&person.id);
     let effective_iso_num = iso_num.or(inferred_iso_num);
+
+    // 2b. Dedicated real-world / national Head of Government portrait.
+    if person.ministry == Some(Ministry::HeadOfGovernment) {
+        if let Some(iso) = effective_iso_num {
+            if let Some(key) = dedicated_head_portrait(iso, person.gender) {
+                if let Some(asset) = asset_for_key(key) {
+                    return ResolvedPortrait {
+                        key: asset.key,
+                        mirror: false,
+                    };
+                }
+            }
+        }
+    }
     let effective_iso2 = effective_iso_num
         .and_then(iso2_for_iso_num)
         .map(str::to_string);
@@ -849,67 +1344,442 @@ pub fn resolve_portrait(person: &Politician, iso_num: Option<&str>) -> ResolvedP
     }
 }
 
+/// Builds a prioritized list of every same-gender portrait for `person`,
+/// putting regional matches first and keeping every distinct asset reachable
+/// before any face is ever repeated inside a nation's roster.
+fn full_gender_candidate_list(person: &Politician, iso_num: Option<&str>) -> Vec<&'static str> {
+    let inferred_iso_num = iso_num_from_politician_id(&person.id);
+    let effective_iso_num = iso_num.or(inferred_iso_num);
+    let effective_iso2 = effective_iso_num
+        .and_then(iso2_for_iso_num)
+        .map(str::to_string);
+    let region = effective_iso2
+        .as_deref()
+        .and_then(region_from_code)
+        .unwrap_or_else(|| infer_region_from_skin_tone(&person.portrait.skin_tone));
+    let pools = build_regional_pools(region, person.gender, effective_iso2.as_deref());
+
+    let mut out = Vec::with_capacity(PORTRAIT_ASSETS.len());
+    let mut push_unique = |key: &'static str| {
+        if asset_for_key(key).is_some() && !out.contains(&key) {
+            out.push(key);
+        }
+    };
+
+    if person.ministry == Some(Ministry::Intelligence)
+        || person.ministry == Some(Ministry::Defense)
+        || person.portrait.uniform
+    {
+        for key in &pools.military {
+            push_unique(key);
+        }
+    }
+    for key in &pools.primary {
+        push_unique(key);
+    }
+    for key in &pools.cabinet {
+        push_unique(key);
+    }
+    // Non-pinned same-gender pool portraits next, then remaining same-gender
+    // assets so large cabinets (up to 15 same-gender members) avoid repeats.
+    let all_same_gender = emergency_fallback_pool(person.gender);
+    for key in &all_same_gender {
+        if !is_pinned(key) {
+            push_unique(key);
+        }
+    }
+    for key in &all_same_gender {
+        push_unique(key);
+    }
+    out
+}
+
+/// Resolves a politician's portrait in the context of their nation's full
+/// roster (`cabinet + reserves + opposition`) so that sitting ministers and
+/// reserves in the same nation maximize distinct faces with zero unnecessary
+/// repeats.
+pub fn resolve_portrait_in_roster(
+    person: &Politician,
+    roster: &[Politician],
+    iso_num: Option<&str>,
+) -> ResolvedPortrait {
+    if roster.is_empty() {
+        return resolve_portrait(person, iso_num);
+    }
+
+    let mut assigned: HashMap<&str, ResolvedPortrait> = HashMap::with_capacity(roster.len());
+    let mut used: HashSet<&'static str> = HashSet::with_capacity(roster.len());
+    let mut usage_count: HashMap<&'static str, usize> = HashMap::new();
+
+    // Pass 1: Lock direct `portrait_key`, curated overrides, and dedicated
+    // national Head of Government portraits so flagship leaders are unique.
+    for member in roster {
+        if let Some(key) = member.portrait_key.as_deref().map(str::trim) {
+            if let Some(asset) = asset_for_key(key) {
+                assigned.insert(
+                    member.id.as_str(),
+                    ResolvedPortrait {
+                        key: asset.key,
+                        mirror: false,
+                    },
+                );
+                used.insert(asset.key);
+                *usage_count.entry(asset.key).or_insert(0) += 1;
+                continue;
+            }
+        }
+        if let Some((key, mirror)) = curated_override(&member.id) {
+            if let Some(asset) = asset_for_key(key) {
+                assigned.insert(
+                    member.id.as_str(),
+                    ResolvedPortrait {
+                        key: asset.key,
+                        mirror: mirror && !is_pinned(asset.key),
+                    },
+                );
+                used.insert(asset.key);
+                *usage_count.entry(asset.key).or_insert(0) += 1;
+                continue;
+            }
+        }
+        if member.ministry == Some(Ministry::HeadOfGovernment) {
+            let effective_iso = iso_num.or_else(|| iso_num_from_politician_id(&member.id));
+            if let Some(iso) = effective_iso {
+                if let Some(key) = dedicated_head_portrait(iso, member.gender) {
+                    if let Some(asset) = asset_for_key(key) {
+                        assigned.insert(
+                            member.id.as_str(),
+                            ResolvedPortrait {
+                                key: asset.key,
+                                mirror: false,
+                            },
+                        );
+                        used.insert(asset.key);
+                        *usage_count.entry(asset.key).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: Deterministically assign every remaining member an unused
+    // same-gender portrait from their regional-preferred pool before wrapping.
+    let mut unassigned: Vec<&Politician> = roster
+        .iter()
+        .filter(|member| !assigned.contains_key(member.id.as_str()))
+        .collect();
+    unassigned.sort_by(|a, b| {
+        let rank = |m: &Politician| -> (u8, usize) {
+            match m.ministry {
+                Some(Ministry::HeadOfGovernment) => (0, 0),
+                Some(ministry) => (1, ministry_slot_index(ministry)),
+                None => (2, 0),
+            }
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.id.cmp(&b.id))
+    });
+
+    for member in unassigned {
+        let candidates = full_gender_candidate_list(member, iso_num);
+        if candidates.is_empty() {
+            let fallback = resolve_portrait(member, iso_num);
+            assigned.insert(member.id.as_str(), fallback);
+            continue;
+        }
+        let seed_iso = iso_num
+            .or_else(|| iso_num_from_politician_id(&member.id))
+            .unwrap_or("");
+        let span = candidates.len().clamp(1, 10);
+        let start = if member.ministry == Some(Ministry::HeadOfGovernment) {
+            hash_string(&format!("hog_v2:{seed_iso}")) as usize % span
+        } else {
+            hash_string(&format!("{seed_iso}:{}", member.id)) as usize % span
+        };
+
+        let mut picked: Option<&'static str> = None;
+        for step in 0..candidates.len() {
+            let candidate = candidates[(start + step) % candidates.len()];
+            if !used.contains(candidate) {
+                picked = Some(candidate);
+                break;
+            }
+        }
+        let (key, mirror) = if let Some(fresh) = picked {
+            (fresh, false)
+        } else {
+            // Only reached when a country has more politicians of one gender
+            // than the total distinct assets of that gender in the catalog:
+            // choose the least-used face and mirror if unpinned.
+            let least = candidates
+                .iter()
+                .copied()
+                .min_by_key(|k| usage_count.get(k).copied().unwrap_or(0))
+                .unwrap_or(candidates[0]);
+            (least, !is_pinned(least))
+        };
+        used.insert(key);
+        *usage_count.entry(key).or_insert(0) += 1;
+        assigned.insert(member.id.as_str(), ResolvedPortrait { key, mirror });
+    }
+
+    assigned
+        .get(person.id.as_str())
+        .copied()
+        .unwrap_or_else(|| resolve_portrait(person, iso_num))
+}
+
+#[derive(Clone)]
+struct CachedRosterPortraits {
+    fingerprint: u64,
+    map: std::sync::Arc<HashMap<String, ResolvedPortrait>>,
+}
+
+fn roster_fingerprint(roster: &[Politician], iso_num: Option<&str>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    iso_num.hash(&mut hasher);
+    roster.len().hash(&mut hasher);
+    for member in roster {
+        member.id.hash(&mut hasher);
+        member.ministry.map(ministry_slot_index).hash(&mut hasher);
+        (member.gender == Gender::F).hash(&mut hasher);
+        member.portrait_key.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Fast per-nation cached variant of `resolve_portrait_in_roster`: computes
+/// the full zero-duplicate roster table at most once per roster mutation
+/// instead of once per portrait card per frame (eliminates ~17x redundant
+/// roster sorts/allocs per frame while Governo is open).
+pub fn resolve_portrait_in_roster_cached(
+    ctx: &egui::Context,
+    person: &Politician,
+    roster: &[Politician],
+    iso_num: Option<&str>,
+) -> ResolvedPortrait {
+    if roster.is_empty() {
+        return resolve_portrait(person, iso_num);
+    }
+    let cache_iso = iso_num
+        .or_else(|| iso_num_from_politician_id(&person.id))
+        .unwrap_or("global");
+    let fp = roster_fingerprint(roster, iso_num);
+    let cache_id = egui::Id::new(("geonexus_portrait_roster_cache", cache_iso));
+    if let Some(cached) = ctx.data(|data| data.get_temp::<CachedRosterPortraits>(cache_id)) {
+        if cached.fingerprint == fp {
+            if let Some(&resolved) = cached.map.get(&person.id) {
+                return resolved;
+            }
+        }
+    }
+    let mut map = HashMap::with_capacity(roster.len());
+    for member in roster {
+        let resolved = resolve_portrait_in_roster(member, roster, iso_num);
+        map.insert(member.id.clone(), resolved);
+    }
+    let out = map
+        .get(&person.id)
+        .copied()
+        .unwrap_or_else(|| resolve_portrait(person, iso_num));
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            cache_id,
+            CachedRosterPortraits {
+                fingerprint: fp,
+                map: std::sync::Arc::new(map),
+            },
+        );
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cabinet::head_of_government;
     use crate::economy::economy_for;
 
-    const EXPECTED_KEYS: [&str; 23] = [
+    const EXPECTED_KEYS: [&str; 63] = [
+        "ar_president",
+        "bg_president",
+        "bo_president",
+        "br_president",
+        "by_president",
         "cn_president",
         "de_chancellor",
+        "ec_president",
+        "es_pm",
         "fr_president",
         "it_defense",
         "it_economy",
         "it_energy",
         "it_foreign",
+        "it_health",
         "it_intel",
         "it_interior",
+        "it_justice",
+        "it_opp_avs",
+        "it_opp_az",
+        "it_opp_m5s",
         "it_opposition",
         "it_premier",
+        "it_res_fdi",
+        "it_res_lega",
+        "it_res_pd",
+        "it_tech_energy",
+        "kg_president",
+        "kz_president",
+        "mil_m_1",
+        "pl_pm",
         "pool_f_1",
         "pool_f_2",
         "pool_f_3",
+        "pool_f_af_1",
+        "pool_f_ea_1",
+        "pool_f_ea_2",
+        "pool_f_eu_1",
+        "pool_f_eu_2",
+        "pool_f_eu_3",
+        "pool_f_eu_4",
+        "pool_f_lat_1",
+        "pool_f_mena_1",
+        "pool_f_sa_1",
+        "pool_f_slav_1",
+        "pool_f_slav_2",
+        "pool_f_slav_3",
         "pool_m_1",
         "pool_m_2",
         "pool_m_3",
         "pool_m_4",
         "pool_m_5",
         "pool_m_6",
+        "pool_m_sa_1",
+        "py_president",
+        "ro_president",
         "ru_president",
+        "tm_president",
+        "tr_president",
+        "ua_president",
         "uk_pm",
         "us_president",
-    ];
-
-    const WOMEN_KEYS: [&str; 6] = [
-        "pool_f_1",
-        "pool_f_2",
-        "pool_f_3",
-        "it_premier",
-        "it_opposition",
-        "it_energy",
+        "ve_president",
     ];
 
     #[test]
-    fn all_23_assets_exist_with_expected_length() {
-        assert_eq!(PORTRAIT_ASSETS.len(), 23);
+    fn all_63_assets_exist_and_decode_at_hd_resolution() {
+        assert_eq!(PORTRAIT_ASSETS.len(), 63);
         let keys: Vec<&str> = PORTRAIT_ASSETS.iter().map(|asset| asset.key).collect();
         assert_eq!(keys, EXPECTED_KEYS);
         for asset in &PORTRAIT_ASSETS {
-            assert_eq!(
-                asset.rgba.len(),
-                PORTRAIT_RGBA_LEN,
-                "{} must be 160x160 RGBA ({} bytes)",
-                asset.key,
-                PORTRAIT_RGBA_LEN
-            );
+            let ([w, h], rgba) = decode_portrait_rgba(asset.png)
+                .unwrap_or_else(|| panic!("{} failed PNG decode", asset.key));
             assert!(
-                asset.rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 0),
+                w >= PORTRAIT_MIN_HD_SIZE && h >= PORTRAIT_MIN_HD_SIZE,
+                "{} must be >= {PORTRAIT_MIN_HD_SIZE}px HD, got {w}x{h}",
+                asset.key
+            );
+            assert_eq!(rgba.len(), w * h * 4, "{}", asset.key);
+            assert!(
+                rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 0),
                 "{}",
                 asset.key
             );
         }
         assert!(asset_for_key("missing").is_none());
+    }
+
+    #[test]
+    fn lanczos2_mip_downsampler_preserves_dimensions_and_uniform_color() {
+        let src = [120u8, 180, 210, 255].repeat(64 * 64);
+        let dst = downsample_rgba_lanczos2(&src, 64, 64, 16, 16);
+        assert_eq!(dst.len(), 16 * 16 * 4);
+        for px in dst.as_chunks::<4>().0 {
+            assert!((i32::from(px[0]) - 120).abs() <= 1, "{px:?}");
+            assert!((i32::from(px[1]) - 180).abs() <= 1, "{px:?}");
+            assert!((i32::from(px[2]) - 210).abs() <= 1, "{px:?}");
+            assert_eq!(px[3], 255);
+        }
+        assert_eq!(pick_mip_bucket(90, 512), 96);
+        assert_eq!(pick_mip_bucket(128, 512), 128);
+        assert_eq!(pick_mip_bucket(600, 512), 512);
+        assert_eq!(pick_mip_bucket(600, 768), 768);
+    }
+
+    #[test]
+    fn neighboring_world_leaders_have_unique_distinct_portraits() {
+        // Every cluster explicitly called out by the user MUST have 100% unique
+        // Head of Government portraits (and flagship leaders never leak abroad).
+        let clusters: &[(&str, &[&str])] = &[
+            ("Turkey & Central Asia", &["792", "795", "417", "398"]),
+            (
+                "Eastern Europe",
+                &["643", "804", "112", "642", "100", "616"],
+            ),
+            ("South America", &["068", "600", "218", "862", "076", "032"]),
+            (
+                "Major Western Powers",
+                &["380", "840", "250", "276", "826", "724"],
+            ),
+        ];
+        for (label, isos) in clusters {
+            let mut seen = HashSet::new();
+            for &iso in *isos {
+                let econ = economy_for(iso).unwrap_or_else(|| panic!("missing {iso}"));
+                let head = head_of_government(&econ.politicians).expect(iso);
+                let resolved = resolve_portrait_in_roster(head, &econ.politicians, Some(iso));
+                assert!(
+                    seen.insert(resolved.key),
+                    "Cluster '{label}' duplicated Head of Government portrait '{}' on {iso} ({})",
+                    resolved.key,
+                    econ.name
+                );
+            }
+        }
+        // Flagship national leaders never leak onto another country's roster.
+        let snapshot = crate::economy::opening_snapshot("380", true);
+        let flagship_home = |key: &str| -> &str {
+            match key {
+                "ar_president" => "032",
+                "bg_president" => "100",
+                "br_president" => "076",
+                "by_president" => "112",
+                "cn_president" => "156",
+                "de_chancellor" => "276",
+                "es_pm" => "724",
+                "fr_president" => "250",
+                "it_premier" => "380",
+                "kg_president" => "417",
+                "kz_president" => "398",
+                "pl_pm" => "616",
+                "ro_president" => "642",
+                "ru_president" => "643",
+                "tm_president" => "795",
+                "tr_president" => "792",
+                "ua_president" => "804",
+                "uk_pm" => "826",
+                "us_president" => "840",
+                "ve_president" => "862",
+                _ => "",
+            }
+        };
+        for econ in &snapshot.nations {
+            for person in &econ.politicians {
+                let resolved =
+                    resolve_portrait_in_roster(person, &econ.politicians, Some(&econ.iso_num));
+                if is_flagship_leader(resolved.key) {
+                    assert_eq!(
+                        econ.iso_num,
+                        flagship_home(resolved.key),
+                        "Flagship leader '{}' leaked onto {} ({}) politician {}",
+                        resolved.key,
+                        econ.iso_num,
+                        econ.name,
+                        person.id
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -932,6 +1802,11 @@ mod tests {
             assert!(!resolved.mirror, "{iso}");
             // Id-derived iso fallback works without passing iso explicitly.
             assert_eq!(resolve_portrait(head, None).key, expected_key, "{iso}");
+            assert_eq!(
+                resolve_portrait_in_roster(head, &economy.politicians, Some(iso)).key,
+                expected_key,
+                "{iso} roster"
+            );
         }
     }
 
@@ -953,7 +1828,7 @@ mod tests {
     }
 
     #[test]
-    fn curated_overrides_match_web_registry() {
+    fn curated_overrides_give_every_italian_politician_a_bespoke_portrait() {
         let economy = economy_for("380").expect("italy");
         let justice = economy
             .politicians
@@ -963,7 +1838,7 @@ mod tests {
         assert_eq!(
             resolve_portrait(justice, Some("380")),
             ResolvedPortrait {
-                key: "de_chancellor",
+                key: "it_justice",
                 mirror: false
             }
         );
@@ -975,47 +1850,82 @@ mod tests {
         assert_eq!(
             resolve_portrait(health, Some("380")),
             ResolvedPortrait {
-                key: "pool_f_3",
-                mirror: true
+                key: "it_health",
+                mirror: false
             }
         );
+        // All 17 Italian politicians (cabinet + opposition + reserves) have 17 distinct portraits.
+        let mut seen = HashSet::new();
+        for person in &economy.politicians {
+            let resolved = resolve_portrait_in_roster(person, &economy.politicians, Some("380"));
+            assert!(
+                seen.insert(resolved.key),
+                "Italy duplicate portrait {} for {}",
+                resolved.key,
+                person.id
+            );
+            assert_eq!(
+                is_female_fallback_key(resolved.key),
+                person.gender == Gender::F,
+                "Italy gender mismatch {} -> {}",
+                person.id,
+                resolved.key
+            );
+        }
+        assert_eq!(seen.len(), economy.politicians.len());
     }
 
     #[test]
     fn resolution_is_deterministic() {
         let economy = economy_for("380").expect("italy");
         for person in &economy.politicians {
-            let first = resolve_portrait(person, Some("380"));
-            let second = resolve_portrait(person, Some("380"));
+            let first = resolve_portrait_in_roster(person, &economy.politicians, Some("380"));
+            let second = resolve_portrait_in_roster(person, &economy.politicians, Some("380"));
             assert_eq!(first, second, "{}", person.id);
         }
     }
 
     #[test]
-    fn italian_and_sample_nations_always_resolve_to_existing_assets() {
-        let sample = [
-            "380", "840", "250", "826", "276", "643", "156", "076", "392", "356", "710", "818",
-        ];
-        for iso in sample {
-            let economy = economy_for(iso).expect(iso);
+    fn every_nation_in_world_2026_has_zero_duplicate_portraits_and_matching_gender() {
+        let snapshot = crate::economy::opening_snapshot("380", true);
+        assert_eq!(snapshot.nations.len(), 173);
+        for economy in &snapshot.nations {
+            let mut seen = HashSet::new();
             for person in &economy.politicians {
-                let resolved = resolve_portrait(person, Some(iso));
+                let resolved = resolve_portrait_in_roster(
+                    person,
+                    &economy.politicians,
+                    Some(&economy.iso_num),
+                );
                 assert!(
                     asset_for_key(resolved.key).is_some(),
-                    "{iso} {} -> {}",
+                    "{} {} -> {}",
+                    economy.iso_num,
                     person.id,
                     resolved.key
                 );
-                if person.gender == Gender::F {
-                    assert!(
-                        WOMEN_KEYS.contains(&resolved.key),
-                        "{iso} {} woman got {}",
-                        person.id,
-                        resolved.key
-                    );
-                }
+                assert_eq!(
+                    is_female_fallback_key(resolved.key),
+                    person.gender == Gender::F,
+                    "{} {} gender mismatch -> {}",
+                    economy.iso_num,
+                    person.id,
+                    resolved.key
+                );
+                assert!(
+                    seen.insert(resolved.key),
+                    "{} ({}) had duplicate portrait {} for {}",
+                    economy.iso_num,
+                    economy.name,
+                    resolved.key,
+                    person.id
+                );
                 if is_pinned(resolved.key) {
-                    assert!(!resolved.mirror, "{iso} {} pinned mirror", person.id);
+                    assert!(
+                        !resolved.mirror,
+                        "{} {} pinned mirror",
+                        economy.iso_num, person.id
+                    );
                 }
             }
         }
@@ -1027,7 +1937,7 @@ mod tests {
         let mut keys = Vec::new();
         for person in &economy.politicians {
             if person.ministry.is_some() {
-                let key = resolve_portrait(person, Some("380")).key;
+                let key = resolve_portrait_in_roster(person, &economy.politicians, Some("380")).key;
                 assert!(!keys.contains(&key), "duplicate {} for {}", key, person.id);
                 keys.push(key);
             }

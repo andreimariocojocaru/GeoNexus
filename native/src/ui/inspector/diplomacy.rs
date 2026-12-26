@@ -43,11 +43,42 @@ pub(crate) fn draw_inspector_diplomacy(
             );
         }
         if let Some(head) = cabinet::head_of_government(&economy.politicians) {
-            ui.label(
-                egui::RichText::new(format!("Capo del Governo: {}", head.full_name()))
-                    .size(10.5)
-                    .color(theme::TEXT_SECONDARY),
-            );
+            egui::Frame::new()
+                .fill(theme::BG_CARD)
+                .stroke(egui::Stroke::new(1.0, theme::BORDER_STRONG))
+                .corner_radius(egui::CornerRadius::same(7))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        draw_politician_portrait_in_roster(
+                            ui,
+                            head,
+                            &economy.politicians,
+                            Some(&economy.iso_num),
+                            78.0,
+                        );
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(
+                                egui::RichText::new(economy.leader_title.to_uppercase())
+                                    .font(theme::font_ui_bold(ui.ctx(), 11.5))
+                                    .color(theme::ACCENT_BRASS),
+                            );
+                            ui.label(
+                                egui::RichText::new(head.full_name())
+                                    .font(theme::font_ui_bold(ui.ctx(), 16.5))
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            ui.label(
+                                egui::RichText::new(&head.ideology_label)
+                                    .size(12.5)
+                                    .color(theme::TEXT_SECONDARY),
+                            );
+                        });
+                    });
+                });
+            ui.add_space(4.0);
         }
         let map = cabinet::cabinet_map(&economy.politicians);
         let mut counterparts = Vec::new();
@@ -67,7 +98,7 @@ pub(crate) fn draw_inspector_diplomacy(
         if !counterparts.is_empty() {
             ui.label(
                 egui::RichText::new(format!("Controparti: {}", counterparts.join(" · ")))
-                    .size(10.5)
+                    .size(12.5)
                     .color(theme::TEXT_SECONDARY),
             );
         }
