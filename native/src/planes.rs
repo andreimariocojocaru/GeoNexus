@@ -177,6 +177,7 @@ pub(crate) fn sync_trade_planes(
                     speed: plane_speed,
                 },
                 GlobeSurface,
+                InheritedVisibility::default(),
                 // Root scale zooms with the camera (see zoom_scale) so the
                 // 0.36 wing span stays icon-sized at regional zoom.
                 Transform::from_translation(plane_pose(from, to, phase, GLOBE_RADIUS))
