@@ -58,8 +58,8 @@ pub(crate) fn is_priority_label(
 pub(crate) struct CountryLabelAnchor {
     pub(crate) name: String,
     pub(crate) lat_lon: (f32, f32),
-    pub(crate) lon_span: f32,
-    pub(crate) lat_span: f32,
+    pub(crate) major_span: f32,
+    pub(crate) label_angle: f32,
 }
 
 pub(crate) type LabelsByIso = std::collections::BTreeMap<String, CountryLabelAnchor>;
@@ -73,13 +73,458 @@ pub(crate) fn labels_by_iso(centroids: &Query<(&Nation, &NationCentroid)>) -> La
                 CountryLabelAnchor {
                     name: nation.name.clone(),
                     lat_lon: centroid.lat_lon,
-                    lon_span: centroid.lon_span,
-                    lat_span: centroid.lat_span,
+                    major_span: centroid
+                        .major_span
+                        .max(centroid.lon_span)
+                        .max(centroid.lat_span * 0.72),
+                    label_angle: centroid.label_angle,
                 },
             )
         })
         .collect()
 }
+
+/// Clean uppercase HOI4 cartographic label for a country.
+pub(crate) fn hoi4_country_label(iso: &str, name: &str) -> String {
+    match iso {
+        "784" => "EMIRATI ARABI".to_string(),
+        "203" => "REP. CECA".to_string(),
+        "140" => "REP. CENTRAFRICANA".to_string(),
+        "180" => "RD CONGO".to_string(),
+        "214" => "REP. DOMINICANA".to_string(),
+        "070" => "BOSNIA".to_string(),
+        "807" => "MACEDONIA".to_string(),
+        _ => name.to_uppercase(),
+    }
+}
+
+/// Curated world oceans, seas, gulfs and channels in Italian, rendered in
+/// Hearts of Iron IV engraved italic serif style on both 2D map and 3D globe.
+pub(crate) struct SeaLabel {
+    pub(crate) name: &'static str,
+    pub(crate) lat: f32,
+    pub(crate) lon: f32,
+    /// Visual water expanse in degrees, used to scale & track the italic label.
+    pub(crate) span_deg: f32,
+    /// Clockwise screen angle in degrees (positive = NW→SE, negative = SW→NE).
+    pub(crate) angle_deg: f32,
+    /// 1 = Grand Oceans, 2 = Major Seas & Gulfs, 3 = Regional Seas & Channels.
+    pub(crate) tier: u8,
+}
+
+pub(crate) const WORLD_SEA_LABELS: &[SeaLabel] = &[
+    // Tier 1 — Grand Oceans
+    SeaLabel {
+        name: "OCEANO ATLANTICO",
+        lat: 31.0,
+        lon: -41.0,
+        span_deg: 34.0,
+        angle_deg: -10.0,
+        tier: 1,
+    },
+    SeaLabel {
+        name: "OCEANO ATLANTICO",
+        lat: -24.0,
+        lon: -17.0,
+        span_deg: 34.0,
+        angle_deg: 8.0,
+        tier: 1,
+    },
+    SeaLabel {
+        name: "OCEANO PACIFICO",
+        lat: 19.0,
+        lon: 158.0,
+        span_deg: 38.0,
+        angle_deg: -6.0,
+        tier: 1,
+    },
+    SeaLabel {
+        name: "OCEANO PACIFICO",
+        lat: 12.0,
+        lon: -134.0,
+        span_deg: 40.0,
+        angle_deg: 6.0,
+        tier: 1,
+    },
+    SeaLabel {
+        name: "OCEANO PACIFICO",
+        lat: -27.0,
+        lon: -124.0,
+        span_deg: 40.0,
+        angle_deg: 0.0,
+        tier: 1,
+    },
+    SeaLabel {
+        name: "OCEANO INDIANO",
+        lat: -19.5,
+        lon: 77.5,
+        span_deg: 36.0,
+        angle_deg: 0.0,
+        tier: 1,
+    },
+    SeaLabel {
+        name: "OCEANO ARTICO",
+        lat: 78.5,
+        lon: 18.0,
+        span_deg: 32.0,
+        angle_deg: 0.0,
+        tier: 1,
+    },
+    SeaLabel {
+        name: "OCEANO ARTICO",
+        lat: 77.5,
+        lon: -146.0,
+        span_deg: 32.0,
+        angle_deg: 0.0,
+        tier: 1,
+    },
+    SeaLabel {
+        name: "OCEANO ANTARTICO",
+        lat: -62.0,
+        lon: 14.0,
+        span_deg: 36.0,
+        angle_deg: 0.0,
+        tier: 1,
+    },
+    SeaLabel {
+        name: "OCEANO ANTARTICO",
+        lat: -62.0,
+        lon: -118.0,
+        span_deg: 36.0,
+        angle_deg: 0.0,
+        tier: 1,
+    },
+    // Tier 2 — Major Seas & Gulfs
+    SeaLabel {
+        name: "MAR MEDITERRANEO",
+        lat: 35.4,
+        lon: 17.8,
+        span_deg: 21.0,
+        angle_deg: 4.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MARE DEL NORD",
+        lat: 56.6,
+        lon: 3.2,
+        span_deg: 7.2,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DI NORVEGIA",
+        lat: 67.4,
+        lon: 2.2,
+        span_deg: 12.5,
+        angle_deg: -18.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR BALTICO",
+        lat: 58.0,
+        lon: 19.8,
+        span_deg: 8.2,
+        angle_deg: -28.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR NERO",
+        lat: 43.3,
+        lon: 34.2,
+        span_deg: 8.4,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR CASPIO",
+        lat: 41.8,
+        lon: 50.8,
+        span_deg: 5.5,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR ROSSO",
+        lat: 20.2,
+        lon: 38.6,
+        span_deg: 11.0,
+        angle_deg: 54.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR ARABICO",
+        lat: 15.5,
+        lon: 64.5,
+        span_deg: 15.0,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "GOLFO DEL BENGALA",
+        lat: 14.2,
+        lon: 88.5,
+        span_deg: 12.0,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR CINESE MERIDIONALE",
+        lat: 13.0,
+        lon: 114.2,
+        span_deg: 13.5,
+        angle_deg: -14.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR CINESE ORIENTALE",
+        lat: 29.0,
+        lon: 125.6,
+        span_deg: 8.8,
+        angle_deg: -14.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DEL GIAPPONE",
+        lat: 40.2,
+        lon: 134.8,
+        span_deg: 9.2,
+        angle_deg: -32.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DI OKHOTSK",
+        lat: 53.5,
+        lon: 148.5,
+        span_deg: 11.0,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DI BERING",
+        lat: 58.0,
+        lon: -175.0,
+        span_deg: 14.5,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DELLE FILIPPINE",
+        lat: 20.0,
+        lon: 134.5,
+        span_deg: 14.0,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DEI CORALLI",
+        lat: -17.5,
+        lon: 155.5,
+        span_deg: 13.5,
+        angle_deg: 12.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DI TASMAN",
+        lat: -38.0,
+        lon: 160.5,
+        span_deg: 11.5,
+        angle_deg: -12.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DEI CARAIBI",
+        lat: 15.2,
+        lon: -74.5,
+        span_deg: 15.0,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "GOLFO DEL MESSICO",
+        lat: 25.0,
+        lon: -90.0,
+        span_deg: 11.0,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "BAIA DI HUDSON",
+        lat: 59.5,
+        lon: -85.0,
+        span_deg: 10.5,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DEL LABRADOR",
+        lat: 58.2,
+        lon: -54.0,
+        span_deg: 10.5,
+        angle_deg: 24.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DI BARENTS",
+        lat: 74.0,
+        lon: 37.0,
+        span_deg: 13.5,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DI KARA",
+        lat: 75.0,
+        lon: 76.0,
+        span_deg: 11.5,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "GOLFO DI GUINEA",
+        lat: 0.8,
+        lon: 2.5,
+        span_deg: 12.5,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "CANALE DI MOZAMBICO",
+        lat: -19.2,
+        lon: 40.8,
+        span_deg: 10.0,
+        angle_deg: -46.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "GOLFO DI ALASKA",
+        lat: 56.5,
+        lon: -145.0,
+        span_deg: 12.5,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DI GIAVA",
+        lat: -5.5,
+        lon: 111.5,
+        span_deg: 9.0,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DI BANDA",
+        lat: -5.5,
+        lon: 127.5,
+        span_deg: 8.0,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    SeaLabel {
+        name: "MAR DI ARAFURA",
+        lat: -9.5,
+        lon: 135.5,
+        span_deg: 8.5,
+        angle_deg: 0.0,
+        tier: 2,
+    },
+    // Tier 3 — Regional Seas & Channels (appear on medium/close zoom)
+    SeaLabel {
+        name: "MAR TIRRENO",
+        lat: 40.1,
+        lon: 12.6,
+        span_deg: 4.8,
+        angle_deg: 0.0,
+        tier: 3,
+    },
+    SeaLabel {
+        name: "MAR ADRIATICO",
+        lat: 43.2,
+        lon: 15.6,
+        span_deg: 5.8,
+        angle_deg: 38.0,
+        tier: 3,
+    },
+    SeaLabel {
+        name: "MAR IONIO",
+        lat: 37.4,
+        lon: 18.4,
+        span_deg: 4.8,
+        angle_deg: 0.0,
+        tier: 3,
+    },
+    SeaLabel {
+        name: "MAR LIGURE",
+        lat: 43.8,
+        lon: 8.9,
+        span_deg: 3.0,
+        angle_deg: 0.0,
+        tier: 3,
+    },
+    SeaLabel {
+        name: "MAR EGEO",
+        lat: 38.3,
+        lon: 25.3,
+        span_deg: 4.6,
+        angle_deg: 0.0,
+        tier: 3,
+    },
+    SeaLabel {
+        name: "CANALE DELLA MANICA",
+        lat: 50.1,
+        lon: -1.8,
+        span_deg: 4.8,
+        angle_deg: -12.0,
+        tier: 3,
+    },
+    SeaLabel {
+        name: "MAR D'IRLANDA",
+        lat: 53.6,
+        lon: -4.8,
+        span_deg: 3.4,
+        angle_deg: 0.0,
+        tier: 3,
+    },
+    SeaLabel {
+        name: "GOLFO DI BISCAGLIA",
+        lat: 45.3,
+        lon: -4.8,
+        span_deg: 5.2,
+        angle_deg: 12.0,
+        tier: 3,
+    },
+    SeaLabel {
+        name: "GOLFO PERSICO",
+        lat: 26.6,
+        lon: 51.8,
+        span_deg: 5.8,
+        angle_deg: 26.0,
+        tier: 3,
+    },
+    SeaLabel {
+        name: "GOLFO DI ADEN",
+        lat: 12.5,
+        lon: 48.0,
+        span_deg: 6.0,
+        angle_deg: -14.0,
+        tier: 3,
+    },
+    SeaLabel {
+        name: "MAR GIALLO",
+        lat: 35.5,
+        lon: 123.5,
+        span_deg: 5.2,
+        angle_deg: 0.0,
+        tier: 3,
+    },
+    SeaLabel {
+        name: "GOLFO DI CALIFORNIA",
+        lat: 27.5,
+        lon: -111.5,
+        span_deg: 6.2,
+        angle_deg: 46.0,
+        tier: 3,
+    },
+];
 
 /// Maximum number of accepted labels on the globe: generous enough to label
 /// Europe & visible continents cleanly while scaling up when zoomed in.
@@ -104,7 +549,30 @@ pub(crate) fn label_box_visible(
     if !inner.contains(label_rect.center()) || !rect.contains_rect(*label_rect) {
         return false;
     }
-    ![
+    !overlaps_shell(block, label_rect)
+}
+
+/// Visibility gate for wide spanning HOI4 country & ocean labels: checks the
+/// label center is inside the viewport and avoids shell chrome without dropping
+/// large continental labels just because a wide letter grazes the screen edge.
+fn wide_label_visible(
+    rect: &egui::Rect,
+    block: &ShellPointerBlock,
+    label_rect: &egui::Rect,
+) -> bool {
+    let inner = rect.shrink(20.0);
+    if !inner.contains(label_rect.center()) {
+        return false;
+    }
+    let core = egui::Rect::from_center_size(
+        label_rect.center(),
+        egui::vec2(label_rect.width() * 0.65, label_rect.height()),
+    );
+    !overlaps_shell(block, &core)
+}
+
+fn overlaps_shell(block: &ShellPointerBlock, label_rect: &egui::Rect) -> bool {
+    [
         block.hud,
         block.dock,
         block.panel,
@@ -126,13 +594,13 @@ pub(crate) fn label_box_visible(
 pub(crate) const NATION_LABEL_PADDING: f32 = 3.0;
 #[allow(dead_code)]
 pub(crate) const PROVINCE_LABEL_PADDING: f32 = 10.0;
-pub(crate) const CITY_LABEL_PADDING: f32 = 5.0;
+pub(crate) const CITY_LABEL_PADDING: f32 = 6.0;
 /// Flat-map ortho height below which city (capoluoghi) labels are shown.
 pub(crate) const PROVINCE_ZOOM_GATE: f32 = 120.0;
 /// Globe camera distance below which city (capoluoghi) labels appear.
-pub(crate) const GLOBE_CITY_ZOOM_GATE: f32 = 4.25;
+pub(crate) const GLOBE_CITY_ZOOM_GATE: f32 = 4.35;
 
-/// Close-zoom fade of country labels: clear and opaque when zoomed out,
+/// Close-zoom fade of country labels: bold and opaque when zoomed out,
 /// smoothly turning more transparent as you zoom in so cities, borders, and
 /// power plants stay completely legible.
 pub(crate) const NATION_LABEL_FADE_START: f32 = 135.0;
@@ -161,8 +629,19 @@ pub(crate) fn province_label_fade(ortho_height: f32) -> f32 {
     (1.0 + (PROVINCE_LABEL_MIN_FADE - 1.0) * t).clamp(PROVINCE_LABEL_MIN_FADE, 1.0)
 }
 
+#[allow(dead_code)]
 pub(crate) fn province_label_font(nation_font_size: f32) -> f32 {
     (nation_font_size * 0.8).clamp(7.0, 11.5)
+}
+
+/// Crisp, readable font size for major cities (capoluoghi): larger and clearer
+/// than tiny province annotations, with capitals slightly larger than regional cities.
+pub(crate) fn city_label_font(base_font: f32, is_capital: bool) -> f32 {
+    if is_capital {
+        (base_font * 1.08).clamp(12.5, 15.0)
+    } else {
+        (base_font * 0.95).clamp(11.5, 13.5)
+    }
 }
 
 /// Zoom-in transparency for flat-map nation labels: 1.0 when zoomed out
@@ -203,45 +682,84 @@ pub(crate) fn globe_nation_label_fade(camera_distance: f32, priority: bool) -> f
     (1.0 + (min_fade - 1.0) * t).clamp(min_fade, 1.0)
 }
 
-/// Compute `(font_size, extra_letter_spacing)` so a country label subtly spans
-/// along the country's projected screen extent without spilling wildly outside
-/// small nations.
+/// Compute `(font_size, extra_letter_spacing)` in Hearts of Iron IV style so a
+/// country's uppercase serif name stretches proudly across ~80% of the country's
+/// projected territory without spilling wildly over small neighbors.
 pub(crate) fn country_label_style(
     name: &str,
     base_font: f32,
     projected_span_px: f32,
 ) -> (f32, f32) {
     let chars = name.chars().count().max(2) as f32;
-    let span = projected_span_px.max(12.0);
-    // Desired label width: ~62% of the country's projected span, clamped so
-    // tiny states stay readable and continents don't turn absurdly huge.
-    let target_w = (span * 0.62).clamp(chars * 5.2, chars * 16.0);
-    let fitted_font =
-        (target_w / (chars * 0.64)).clamp(base_font * 0.82, (base_font * 1.38).min(17.5));
-    let natural_w = chars * fitted_font * 0.60;
-    let extra = if target_w > natural_w && chars > 2.0 {
-        ((target_w - natural_w) / (chars - 1.0)).clamp(0.0, 5.5)
+    let span = projected_span_px.max(14.0);
+    // HOI4 target width: ~80% of the country's projected major span.
+    let target_w = (span * 0.80).clamp(chars * 5.8, chars * 30.0);
+    let max_font = (base_font * 2.55).clamp(15.0, 34.0);
+    let min_font = (base_font * 0.78).clamp(8.5, 12.5);
+    let fitted_font = (target_w / (chars * 0.72)).clamp(min_font, max_font);
+    let natural_w = chars * fitted_font * 0.66;
+    let extra = if target_w > natural_w && chars > 1.5 {
+        ((target_w - natural_w) / (chars - 1.0)).clamp(0.4, (fitted_font * 0.72).min(18.0))
     } else {
-        0.0
+        (fitted_font * 0.08).clamp(0.4, 2.0)
     };
-    (fitted_font.clamp(8.5, 17.5), extra)
+    (fitted_font.clamp(8.5, 34.0), extra)
 }
 
-/// Estimated label box for decluttering, accounting for optional letter spacing.
+/// Compute `(font_size, extra_letter_spacing)` for HOI4 italic ocean & sea labels.
+pub(crate) fn sea_label_style(name: &str, projected_span_px: f32, tier: u8) -> (f32, f32) {
+    let chars = name.chars().count().max(4) as f32;
+    let (min_f, max_f) = match tier {
+        1 => (12.0, 24.0),
+        2 => (9.5, 16.5),
+        _ => (8.5, 13.0),
+    };
+    let target_w = (projected_span_px * 0.74).clamp(chars * 6.0, chars * 22.0);
+    let font = (target_w / (chars * 0.72)).clamp(min_f, max_f);
+    let natural_w = chars * font * 0.60;
+    let extra = if target_w > natural_w {
+        ((target_w - natural_w) / (chars - 1.0)).clamp(1.2, (font * 0.65).min(12.0))
+    } else {
+        (font * 0.14).clamp(0.8, 3.0)
+    };
+    (font, extra)
+}
+
+/// Estimated label box for decluttering, accounting for optional letter spacing
+/// and rotation angle (shrunk slightly for diagonal labels so neighbors keep space).
+pub(crate) fn label_box_angled(
+    pos: egui::Pos2,
+    name: &str,
+    font_size: f32,
+    extra_spacing: f32,
+    angle: f32,
+) -> egui::Rect {
+    let chars = name.chars().count() as f32;
+    let w = 0.62 * font_size * chars + extra_spacing * (chars - 1.0).max(0.0);
+    let h = font_size + 2.0;
+    if angle.abs() < 0.03 {
+        egui::Rect::from_center_size(pos, egui::vec2(w, h))
+    } else {
+        let (s, c) = angle.abs().sin_cos();
+        let rw = (w * c + h * s) * 0.78;
+        let rh = (w * s + h * c) * 0.78;
+        egui::Rect::from_center_size(pos, egui::vec2(rw, rh))
+    }
+}
+
+#[allow(dead_code)]
 pub(crate) fn label_box_spaced(
     pos: egui::Pos2,
     name: &str,
     font_size: f32,
     extra_spacing: f32,
 ) -> egui::Rect {
-    let chars = name.chars().count() as f32;
-    let width = 0.62 * font_size * chars + extra_spacing * (chars - 1.0).max(0.0);
-    egui::Rect::from_center_size(pos, egui::vec2(width, font_size + 2.0))
+    label_box_angled(pos, name, font_size, extra_spacing, 0.0)
 }
 
 #[allow(dead_code)]
 pub(crate) fn label_box(pos: egui::Pos2, name: &str, font_size: f32) -> egui::Rect {
-    label_box_spaced(pos, name, font_size, 0.0)
+    label_box_angled(pos, name, font_size, 0.0, 0.0)
 }
 
 /// Greedy declutter: accept the label only if its estimated box, inflated
@@ -279,15 +797,41 @@ pub(crate) fn map_label_metrics(
     ((2200.0 / ortho_height).clamp(9.0, 14.5), ortho_height)
 }
 
-/// Cartographic nation label with soft dark halo, optional letter spacing so
-/// the name spans nicely across the country, and zoom-dependent alpha.
-pub(crate) fn paint_nation_label_spaced(
+/// Paint a centered, optionally rotated `Galley` using `TextShape::with_angle`.
+fn paint_centered_rotated_galley(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+    color: egui::Color32,
+    angle: f32,
+) {
+    let half = galley.size() * 0.5;
+    let top_left = if angle.abs() < 1e-4 {
+        center - half
+    } else {
+        let (sin, cos) = angle.sin_cos();
+        egui::pos2(
+            center.x - (half.x * cos - half.y * sin),
+            center.y - (half.x * sin + half.y * cos),
+        )
+    };
+    let shape = egui::epaint::TextShape::new(top_left, galley, color).with_angle(angle);
+    painter.add(egui::Shape::Text(shape));
+}
+
+/// Hearts of Iron IV-style uppercase serif country label: engraved dark ink
+/// outline, warm antique parchment fill, wide territorial tracking, optional
+/// rotation along the country's axis, and smooth close-zoom transparency fade.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_nation_label_hoi4(
     painter: &egui::Painter,
     name: &str,
     pos: egui::Pos2,
     font_size: f32,
     extra_spacing: f32,
+    angle: f32,
     alpha: f32,
+    highlighted: bool,
 ) {
     let alpha = alpha.clamp(0.0, 1.0);
     if alpha <= 0.02 {
@@ -299,7 +843,7 @@ pub(crate) fn paint_nation_label_spaced(
             name,
             0.0,
             egui::TextFormat {
-                font_id: egui::FontId::proportional(font_size),
+                font_id: crate::theme::font_carto_country(painter.ctx(), font_size),
                 color,
                 extra_letter_spacing: extra_spacing,
                 ..Default::default()
@@ -307,38 +851,112 @@ pub(crate) fn paint_nation_label_spaced(
         );
         job
     };
-    let shadow_color = egui::Color32::from_black_alpha((175.0 * alpha).round() as u8);
-    let shadow_galley = painter.layout_job(make_job(shadow_color));
-    let half = shadow_galley.size() * 0.5;
-    painter.galley(
-        pos - half + egui::vec2(1.0, 1.0),
-        shadow_galley,
-        shadow_color,
+    // 3D stepped extrusion shadow giving raised grand-strategy lettering depth
+    // above the political map (HOI4 embossed plaque aesthetic).
+    let depth = (font_size * 0.14).clamp(1.6, 3.8);
+    let extrude_color = egui::Color32::from_rgba_unmultiplied(6, 8, 12, (168.0 * alpha) as u8);
+    let extrude_galley = painter.layout_job(make_job(extrude_color));
+    for step in [1.0f32, 0.66, 0.34] {
+        paint_centered_rotated_galley(
+            painter,
+            pos + egui::vec2(depth * 0.72 * step, depth * step),
+            extrude_galley.clone(),
+            extrude_color,
+            angle,
+        );
+    }
+
+    // Crisp engraved dark contour around all sides.
+    let outline_r = (font_size * 0.075).clamp(1.0, 2.1);
+    let outline_color = egui::Color32::from_rgba_unmultiplied(12, 13, 18, (195.0 * alpha) as u8);
+    let outline_galley = painter.layout_job(make_job(outline_color));
+    let diag = outline_r * 0.72;
+    for (dx, dy) in [
+        (-outline_r, 0.0),
+        (outline_r, 0.0),
+        (0.0, -outline_r),
+        (0.0, outline_r),
+        (-diag, -diag),
+        (diag, -diag),
+        (-diag, diag),
+        (diag, diag),
+    ] {
+        paint_centered_rotated_galley(
+            painter,
+            pos + egui::vec2(dx, dy),
+            outline_galley.clone(),
+            outline_color,
+            angle,
+        );
+    }
+
+    // Subtle top-left metallic ivory-gold bevel catchlight for 3D crispness.
+    let bevel_color = egui::Color32::from_rgba_unmultiplied(255, 250, 232, (150.0 * alpha) as u8);
+    let bevel_galley = painter.layout_job(make_job(bevel_color));
+    paint_centered_rotated_galley(
+        painter,
+        pos + egui::vec2(-0.65, -0.75),
+        bevel_galley,
+        bevel_color,
+        angle,
     );
 
-    let halo_color = egui::Color32::from_black_alpha((110.0 * alpha).round() as u8);
-    let halo_galley = painter.layout_job(make_job(halo_color));
-    painter.galley(pos - half + egui::vec2(-0.8, -0.8), halo_galley, halo_color);
-
-    let [r, g, b, _] = crate::theme::TEXT_PRIMARY.to_array();
-    let fg = egui::Color32::from_rgba_unmultiplied(r, g, b, (245.0 * alpha).round() as u8);
+    let fg = if highlighted {
+        egui::Color32::from_rgba_unmultiplied(255, 240, 192, (252.0 * alpha).round() as u8)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(246, 239, 218, (244.0 * alpha).round() as u8)
+    };
     let main_galley = painter.layout_job(make_job(fg));
-    painter.galley(pos - half, main_galley, fg);
+    paint_centered_rotated_galley(painter, pos, main_galley, fg, angle);
 }
 
-#[allow(dead_code)]
-pub(crate) fn paint_nation_label(
+/// Hearts of Iron IV-style italic serif ocean & sea label engraved gently over water.
+fn paint_sea_label(
     painter: &egui::Painter,
     name: &str,
     pos: egui::Pos2,
     font_size: f32,
+    extra_spacing: f32,
+    angle: f32,
     alpha: f32,
 ) {
-    paint_nation_label_spaced(painter, name, pos, font_size, 0.0, alpha);
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.04 {
+        return;
+    }
+    let make_job = |color: egui::Color32| {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            name,
+            0.0,
+            egui::TextFormat {
+                font_id: crate::theme::font_carto_sea(painter.ctx(), font_size),
+                color,
+                extra_letter_spacing: extra_spacing,
+                ..Default::default()
+            },
+        );
+        job
+    };
+    let shadow_color = egui::Color32::from_rgba_unmultiplied(6, 15, 28, (165.0 * alpha) as u8);
+    let shadow_galley = painter.layout_job(make_job(shadow_color));
+    for (dx, dy) in [(1.1, 1.2), (-0.8, -0.7), (0.9, -0.6), (-0.7, 0.9)] {
+        paint_centered_rotated_galley(
+            painter,
+            pos + egui::vec2(dx, dy),
+            shadow_galley.clone(),
+            shadow_color,
+            angle,
+        );
+    }
+    let sea_fg =
+        egui::Color32::from_rgba_unmultiplied(182, 212, 234, (220.0 * alpha).round() as u8);
+    let main_galley = painter.layout_job(make_job(sea_fg));
+    paint_centered_rotated_galley(painter, pos, main_galley, sea_fg, angle);
 }
 
-/// Crisp city (capoluogo) marker dot + label. Capitals receive a warm brass
-/// ringed dot; major regional cities receive a crisp cream dot with dark edge.
+/// Crisp city (capoluogo) red-dot marker + refined serif label (larger and
+/// distinct from the UI sans-serif font).
 pub(crate) fn paint_city_marker(
     painter: &egui::Painter,
     city: &crate::cities::CityAnchor,
@@ -351,47 +969,58 @@ pub(crate) fn paint_city_marker(
         return;
     }
     let a_u8 = (255.0 * alpha).round() as u8;
+    let rim_a = (232.0 * alpha).round() as u8;
     if city.is_capital {
+        // Capital: crisp crimson-vermilion red pin with dark rim and warm ivory center.
         painter.circle_filled(
             pos,
-            3.8,
-            egui::Color32::from_rgba_unmultiplied(16, 18, 22, (230.0 * alpha).round() as u8),
+            5.1,
+            egui::Color32::from_rgba_unmultiplied(18, 12, 12, rim_a),
         );
         painter.circle_filled(
             pos,
-            2.7,
-            egui::Color32::from_rgba_unmultiplied(232, 198, 122, a_u8),
+            3.9,
+            egui::Color32::from_rgba_unmultiplied(218, 44, 40, a_u8),
         );
         painter.circle_filled(
             pos,
-            1.1,
-            egui::Color32::from_rgba_unmultiplied(255, 248, 232, a_u8),
+            1.45,
+            egui::Color32::from_rgba_unmultiplied(255, 240, 224, a_u8),
         );
     } else {
+        // Major regional capoluogo: crisp red dot with dark outline and subtle glint.
         painter.circle_filled(
             pos,
-            2.9,
-            egui::Color32::from_rgba_unmultiplied(16, 18, 22, (215.0 * alpha).round() as u8),
+            4.1,
+            egui::Color32::from_rgba_unmultiplied(18, 12, 12, rim_a),
         );
         painter.circle_filled(
             pos,
-            1.9,
-            egui::Color32::from_rgba_unmultiplied(232, 226, 214, a_u8),
+            3.0,
+            egui::Color32::from_rgba_unmultiplied(224, 56, 50, a_u8),
+        );
+        painter.circle_filled(
+            pos + egui::vec2(-0.6, -0.6),
+            0.9,
+            egui::Color32::from_rgba_unmultiplied(255, 198, 190, (215.0 * alpha).round() as u8),
         );
     }
-    let text_pos = pos + egui::vec2(6.0, 0.0);
-    let font = egui::FontId::proportional(font_size);
-    painter.text(
-        text_pos + egui::vec2(1.0, 1.0),
-        egui::Align2::LEFT_CENTER,
-        &city.name,
-        font.clone(),
-        egui::Color32::from_black_alpha((165.0 * alpha).round() as u8),
-    );
+    let text_pos = pos + egui::vec2(7.5, 0.0);
+    let font = crate::theme::font_carto_city(painter.ctx(), font_size);
+    let outline = egui::Color32::from_rgba_unmultiplied(12, 14, 18, (195.0 * alpha).round() as u8);
+    for (dx, dy) in [(1.1, 1.1), (-0.9, -0.8), (1.0, -0.7), (-0.8, 1.0)] {
+        painter.text(
+            text_pos + egui::vec2(dx, dy),
+            egui::Align2::LEFT_CENTER,
+            &city.name,
+            font.clone(),
+            outline,
+        );
+    }
     let color = if city.is_capital {
-        egui::Color32::from_rgba_unmultiplied(245, 229, 186, a_u8)
+        egui::Color32::from_rgba_unmultiplied(252, 240, 208, a_u8)
     } else {
-        egui::Color32::from_rgba_unmultiplied(228, 226, 220, (232.0 * alpha).round() as u8)
+        egui::Color32::from_rgba_unmultiplied(242, 236, 226, (242.0 * alpha).round() as u8)
     };
     painter.text(text_pos, egui::Align2::LEFT_CENTER, &city.name, font, color);
 }
@@ -417,7 +1046,7 @@ pub(crate) fn draw_globe_labels(
     }
     let cam_dir = cam_pos.normalize();
     let camera_distance = cam_pos.length();
-    let base_font = (58.0 / camera_distance).clamp(9.0, 13.5);
+    let base_font = (58.0 / camera_distance).clamp(9.5, 14.0);
     let budget = globe_label_budget(camera_distance);
 
     let wanted = label_candidates(economies, player, selected, hovered);
@@ -427,6 +1056,68 @@ pub(crate) fn draw_globe_labels(
         egui::Order::Middle,
         egui::Id::new("globe-labels"),
     ));
+
+    // 1. Oceans & Seas (HOI4 engraved italic serif) underneath country & city labels.
+    let mut sea_accepted: Vec<egui::Rect> = Vec::new();
+    for sea in WORLD_SEA_LABELS {
+        let allowed = match sea.tier {
+            1 => true,
+            2 => camera_distance <= 5.8,
+            _ => camera_distance <= 3.7,
+        };
+        if !allowed {
+            continue;
+        }
+        let world = lat_lon_to_vec3(sea.lat, sea.lon, GLOBE_RADIUS + 0.016);
+        if world.normalize_or_zero().dot(cam_dir) <= 0.28 {
+            continue;
+        }
+        let Ok(vp) = camera.world_to_viewport(cam_transform, world) else {
+            continue;
+        };
+        let pos = egui::pos2(vp.x, vp.y);
+        let half_lon = (sea.span_deg * 0.45).clamp(1.0, 22.0);
+        let span_px = match (
+            camera.world_to_viewport(
+                cam_transform,
+                lat_lon_to_vec3(sea.lat, sea.lon - half_lon, GLOBE_RADIUS + 0.016),
+            ),
+            camera.world_to_viewport(
+                cam_transform,
+                lat_lon_to_vec3(sea.lat, sea.lon + half_lon, GLOBE_RADIUS + 0.016),
+            ),
+        ) {
+            (Ok(a), Ok(b)) => (b - a).length(),
+            _ => 90.0,
+        };
+        let min_span = match sea.tier {
+            1 => 56.0,
+            2 => 44.0,
+            _ => 34.0,
+        };
+        if span_px < min_span {
+            continue;
+        }
+        let (font_size, spacing) = sea_label_style(sea.name, span_px, sea.tier);
+        let angle = sea.angle_deg.to_radians();
+        let box_rect = label_box_angled(pos, sea.name, font_size, spacing, angle);
+        if !wide_label_visible(&rect, block, &box_rect) {
+            continue;
+        }
+        if !label_box_accepted(&mut sea_accepted, box_rect, 8.0) {
+            continue;
+        }
+        let tier_alpha = match sea.tier {
+            1 => 0.72,
+            2 => 0.66,
+            _ => 0.62,
+        };
+        paint_sea_label(
+            &painter, sea.name, pos, font_size, spacing, angle, tier_alpha,
+        );
+    }
+
+    // 2. Country names (HOI4 bold uppercase serif stretched across each nation).
     let mut accepted: Vec<egui::Rect> = Vec::new();
     let mut drawn = 0usize;
     for iso in &wanted {
@@ -445,48 +1136,71 @@ pub(crate) fn draw_globe_labels(
             continue;
         };
         let pos = egui::pos2(viewport.x, viewport.y);
-        // Estimate screen span along the country's longitude extent.
-        let half_lon = (anchor.lon_span * 0.45).clamp(0.5, 22.0);
+        let display_name = hoi4_country_label(iso, &anchor.name);
+        let half_span = (anchor.major_span * 0.45).clamp(0.7, 26.0);
+        let (s_ang, c_ang) = anchor.label_angle.sin_cos();
+        let d_lon = half_span * c_ang;
+        let d_lat = -half_span * s_ang;
         let span_px = match (
             camera.world_to_viewport(
                 cam_transform,
-                lat_lon_to_vec3(lat, lon - half_lon, GLOBE_RADIUS + 0.02),
+                lat_lon_to_vec3(lat - d_lat, lon - d_lon, GLOBE_RADIUS + 0.02),
             ),
             camera.world_to_viewport(
                 cam_transform,
-                lat_lon_to_vec3(lat, lon + half_lon, GLOBE_RADIUS + 0.02),
+                lat_lon_to_vec3(lat + d_lat, lon + d_lon, GLOBE_RADIUS + 0.02),
             ),
         ) {
             (Ok(a), Ok(b)) => (b - a).length(),
-            _ => base_font * anchor.name.chars().count() as f32 * 0.7,
+            _ => base_font * display_name.chars().count() as f32 * 0.75,
         };
-        let (font_size, spacing) = country_label_style(&anchor.name, base_font, span_px);
-        let label_rect = label_box_spaced(pos, &anchor.name, font_size, spacing);
-        if !label_box_visible(&rect, block, &label_rect) {
+        let (font_size, spacing) = country_label_style(&display_name, base_font, span_px);
+        let angle = anchor.label_angle * 0.75;
+        let label_rect = label_box_angled(pos, &display_name, font_size, spacing, angle);
+        if !wide_label_visible(&rect, block, &label_rect) {
             continue;
         }
         if !label_box_accepted(&mut accepted, label_rect, NATION_LABEL_PADDING) {
             continue;
         }
-        let fade = globe_nation_label_fade(
-            camera_distance,
-            is_priority_label(iso, player, selected, hovered),
+        let highlighted = is_priority_label(iso, player, selected, hovered);
+        let fade = globe_nation_label_fade(camera_distance, highlighted);
+        paint_nation_label_hoi4(
+            &painter,
+            &display_name,
+            pos,
+            font_size,
+            spacing,
+            angle,
+            fade,
+            highlighted,
         );
-        paint_nation_label_spaced(&painter, &anchor.name, pos, font_size, spacing, fade);
         drawn += 1;
     }
 
-    // Major cities (capoluoghi, <= 5 per nation) appear smoothly when zoomed in on the globe.
+    // 3. Major cities (capoluoghi, <= 5 per nation) with red dot & crisp serif font.
     if camera_distance >= GLOBE_CITY_ZOOM_GATE {
         return;
     }
     let Some(world_cities) = cities else {
         return;
     };
-    let city_alpha = ((GLOBE_CITY_ZOOM_GATE - camera_distance) / 0.8).clamp(0.25, 0.95);
-    let city_font = province_label_font(base_font);
+    let city_alpha = ((GLOBE_CITY_ZOOM_GATE - camera_distance) / 0.85).clamp(0.32, 0.96);
     let mut city_accepted: Vec<egui::Rect> = Vec::new();
     for city in &world_cities.cities {
+        // Declutter: tier 3 minor capitals only appear at close zoom, tier 2 at medium zoom.
+        let tier_allowed = match city.tier {
+            1 => true,
+            2 => camera_distance <= 3.80,
+            _ => {
+                camera_distance <= 3.25
+                    || city.iso_num == player
+                    || selected == Some(city.iso_num.as_str())
+            }
+        };
+        if !tier_allowed {
+            continue;
+        }
         let world = lat_lon_to_vec3(city.lat, city.lon, GLOBE_RADIUS + 0.025);
         if world.normalize_or_zero().dot(cam_dir) <= 0.30 {
             continue;
@@ -495,10 +1209,11 @@ pub(crate) fn draw_globe_labels(
             continue;
         };
         let pos = egui::pos2(viewport.x, viewport.y);
-        let width = 8.0 + 0.60 * city_font * city.name.chars().count() as f32;
+        let city_font = city_label_font(base_font, city.is_capital);
+        let width = 12.0 + 0.62 * city_font * city.name.chars().count() as f32;
         let city_rect = egui::Rect::from_min_size(
-            egui::pos2(pos.x - 4.0, pos.y - city_font * 0.55),
-            egui::vec2(width, city_font * 1.15),
+            egui::pos2(pos.x - 5.0, pos.y - city_font * 0.6),
+            egui::vec2(width, city_font * 1.2),
         );
         if !label_box_visible(&rect, block, &city_rect) {
             continue;
@@ -510,8 +1225,8 @@ pub(crate) fn draw_globe_labels(
     }
 }
 
-/// Flat-map country labels (spanning along country width and fading smoothly
-/// on close zoom) plus up to 5 major cities (capoluoghi) per nation when zoomed in.
+/// Flat-map HOI4 oceans/seas, bold serif country labels stretched across each
+/// nation (fading smoothly on close zoom), plus up to 5 major cities per nation.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_map_labels(
     ctx: &egui::Context,
@@ -542,6 +1257,53 @@ pub(crate) fn draw_map_labels(
     } else {
         4.0
     };
+
+    // 1. Oceans & Seas (HOI4 italic serif engraved into the sea).
+    let mut sea_accepted: Vec<egui::Rect> = Vec::new();
+    for sea in WORLD_SEA_LABELS {
+        let allowed = match sea.tier {
+            1 => true,
+            2 => ortho_height <= 195.0,
+            _ => ortho_height <= 88.0,
+        };
+        if !allowed {
+            continue;
+        }
+        let projected = crate::map::flat_project(sea.lon as f64, sea.lat as f64);
+        let world = Vec3::new(projected.x, projected.y, MAP_LABEL_Z);
+        let Ok(viewport) = camera.world_to_viewport(cam_transform, world) else {
+            continue;
+        };
+        let pos = egui::pos2(viewport.x, viewport.y);
+        let span_px = sea.span_deg * px_per_deg;
+        let min_span = match sea.tier {
+            1 => 64.0,
+            2 => 44.0,
+            _ => 34.0,
+        };
+        if span_px < min_span {
+            continue;
+        }
+        let (font_size, spacing) = sea_label_style(sea.name, span_px, sea.tier);
+        let angle = sea.angle_deg.to_radians();
+        let box_rect = label_box_angled(pos, sea.name, font_size, spacing, angle);
+        if !wide_label_visible(&rect, block, &box_rect) {
+            continue;
+        }
+        if !label_box_accepted(&mut sea_accepted, box_rect, 8.0) {
+            continue;
+        }
+        let base_alpha = match sea.tier {
+            1 => 0.72,
+            2 => 0.66,
+            _ => 0.62,
+        };
+        paint_sea_label(
+            &painter, sea.name, pos, font_size, spacing, angle, base_alpha,
+        );
+    }
+
+    // 2. Country names stretched across each nation in bold HOI4 uppercase serif.
     let mut accepted: Vec<egui::Rect> = Vec::new();
     for iso in &wanted {
         let Some(anchor) = by_iso.get(iso) else {
@@ -554,43 +1316,66 @@ pub(crate) fn draw_map_labels(
             continue;
         };
         let pos = egui::pos2(viewport.x, viewport.y);
-        let span_px = anchor.lon_span.max(anchor.lat_span * 0.7) * px_per_deg;
-        let (font_size, spacing) = country_label_style(&anchor.name, base_font, span_px);
-        let label_rect = label_box_spaced(pos, &anchor.name, font_size, spacing);
-        if !label_box_visible(&rect, block, &label_rect) {
+        let display_name = hoi4_country_label(iso, &anchor.name);
+        let span_px = anchor.major_span * px_per_deg;
+        let (font_size, spacing) = country_label_style(&display_name, base_font, span_px);
+        let label_rect =
+            label_box_angled(pos, &display_name, font_size, spacing, anchor.label_angle);
+        if !wide_label_visible(&rect, block, &label_rect) {
             continue;
         }
         if !label_box_accepted(&mut accepted, label_rect, NATION_LABEL_PADDING) {
             continue;
         }
-        let fade = nation_label_fade(
-            ortho_height,
-            is_priority_label(iso, player, selected, hovered),
+        let highlighted = is_priority_label(iso, player, selected, hovered);
+        let fade = nation_label_fade(ortho_height, highlighted);
+        paint_nation_label_hoi4(
+            &painter,
+            &display_name,
+            pos,
+            font_size,
+            spacing,
+            anchor.label_angle,
+            fade,
+            highlighted,
         );
-        paint_nation_label_spaced(&painter, &anchor.name, pos, font_size, spacing, fade);
     }
 
-    // Major cities (capoluoghi, strictly <= 5 per nation), visible when zoomed in.
+    // 3. Major cities (capoluoghi, strictly <= 5 per nation), red dot + crisp serif font.
     if !province_labels_allowed(ortho_height) {
         return;
     }
     let Some(world_cities) = cities else {
         return;
     };
-    let city_font = province_label_font(base_font);
-    let city_alpha = ((PROVINCE_ZOOM_GATE - ortho_height) / 30.0).clamp(0.35, 0.96);
+    let city_alpha = ((PROVINCE_ZOOM_GATE - ortho_height) / 28.0).clamp(0.40, 0.98);
     let mut city_accepted: Vec<egui::Rect> = Vec::new();
     for city in &world_cities.cities {
+        // Declutter: minor capitals (tier 3) stay hidden until zoomed in close so
+        // continents like Africa aren't crowded with red dots at medium zoom.
+        let tier_allowed = match city.tier {
+            1 => true,
+            2 => ortho_height <= 92.0,
+            _ => {
+                ortho_height <= 64.0
+                    || city.iso_num == player
+                    || selected == Some(city.iso_num.as_str())
+            }
+        };
+        if !tier_allowed {
+            continue;
+        }
         let projected = crate::map::flat_project(city.lon as f64, city.lat as f64);
         let world = Vec3::new(projected.x, projected.y, MAP_LABEL_Z);
         let Ok(viewport) = camera.world_to_viewport(cam_transform, world) else {
             continue;
         };
         let pos = egui::pos2(viewport.x, viewport.y);
-        let width = 8.0 + 0.60 * city_font * city.name.chars().count() as f32;
+        let city_font = city_label_font(base_font, city.is_capital);
+        let width = 12.0 + 0.62 * city_font * city.name.chars().count() as f32;
         let city_rect = egui::Rect::from_min_size(
-            egui::pos2(pos.x - 4.0, pos.y - city_font * 0.55),
-            egui::vec2(width, city_font * 1.15),
+            egui::pos2(pos.x - 5.0, pos.y - city_font * 0.6),
+            egui::vec2(width, city_font * 1.2),
         );
         if !label_box_visible(&rect, block, &city_rect) {
             continue;

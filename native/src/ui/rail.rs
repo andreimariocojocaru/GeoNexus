@@ -7,14 +7,14 @@ pub(crate) fn rail_button(
     warning: bool,
     tooltip: &str,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(58.0, 52.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(82.0, 62.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered() || response.has_focus();
         let pressed = response.is_pointer_button_down_on();
         let (fill, stroke, color) = if active {
             (
                 theme::RAIL_ACTIVE_BG,
-                egui::Stroke::new(1.0, theme::RAIL_ACTIVE_BORDER),
+                egui::Stroke::new(1.5, theme::RAIL_ACTIVE_BORDER),
                 theme::SELECTED_TEXT,
             )
         } else if pressed {
@@ -26,7 +26,7 @@ pub(crate) fn rail_button(
         } else if hovered {
             (
                 theme::RAIL_HOVER_BG,
-                egui::Stroke::NONE,
+                egui::Stroke::new(1.0, theme::BORDER_SUBTLE),
                 theme::TEXT_PRIMARY,
             )
         } else {
@@ -39,30 +39,30 @@ pub(crate) fn rail_button(
         let painter = ui.painter();
         painter.rect(
             rect,
-            egui::CornerRadius::same(theme::RADIUS_SM),
+            egui::CornerRadius::same(theme::RADIUS_MD),
             fill,
             stroke,
             egui::StrokeKind::Inside,
         );
         let icon_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.center().x, rect.center().y - 8.0),
-            egui::vec2(18.0, 18.0),
+            egui::pos2(rect.center().x, rect.center().y - 10.0),
+            egui::vec2(22.0, 22.0),
         );
         crate::icons::paint(painter, rail_icon(tab), icon_rect, color);
         painter.text(
-            egui::pos2(rect.center().x, rect.center().y + 14.0),
+            egui::pos2(rect.center().x, rect.center().y + 16.0),
             egui::Align2::CENTER_CENTER,
             tab.title(),
-            egui::FontId::proportional(9.5),
+            theme::font_ui_bold(ui.ctx(), 12.0),
             color,
         );
         if warning {
-            // `.nav-rail-badge`: 15px crimson dot at 4px from top/right.
+            // Crimson notification badge at top-right.
             painter.circle(
-                egui::pos2(rect.right() - 11.5, rect.top() + 11.5),
+                egui::pos2(rect.right() - 12.0, rect.top() + 12.0),
                 7.5,
                 theme::ACCENT_CRIMSON,
-                egui::Stroke::new(1.0, theme::BG_CHROME),
+                egui::Stroke::new(1.2, theme::BG_CHROME),
             );
         }
     }

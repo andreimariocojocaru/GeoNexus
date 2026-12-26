@@ -256,19 +256,31 @@ pub fn paint_flag(painter: &egui::Painter, rect: Rect, iso_num: &str) {
 
         // --- Americas ---
         "840" => {
-            // Stati Uniti
+            // Stati Uniti (13 strisce + cantone blu con griglia stelle ben definita)
             let stripes: [Color32; 13] = [
                 RED, WHITE, RED, WHITE, RED, WHITE, RED, WHITE, RED, WHITE, RED, WHITE, RED,
             ];
             h_stripes(&clipped, r, &stripes);
             let canton = subrect(r, 0.0, 0.0, 0.42, 7.0 / 13.0);
             clipped.rect_filled(canton, 0.0, NAVY);
-            let dot_r = (canton.height() * 0.065).max(0.8);
-            for row in 0..4 {
-                for col in 0..5 {
-                    let x = canton.left() + canton.width() * (col as f32 + 0.7) / 5.4;
-                    let y = canton.top() + canton.height() * (row as f32 + 0.7) / 4.4;
-                    clipped.circle_filled(Pos2::new(x, y), dot_r, WHITE);
+            let dot_r = (canton.height() * 0.058).max(0.75);
+            for row in 0..5 {
+                let cols = if row % 2 == 0 { 6 } else { 5 };
+                for col in 0..cols {
+                    let fx = if row % 2 == 0 {
+                        (col as f32 + 0.65) / 6.3
+                    } else {
+                        (col as f32 + 1.15) / 6.3
+                    };
+                    let fy = (row as f32 + 0.65) / 5.3;
+                    clipped.circle_filled(
+                        Pos2::new(
+                            canton.left() + canton.width() * fx,
+                            canton.top() + canton.height() * fy,
+                        ),
+                        dot_r,
+                        WHITE,
+                    );
                 }
             }
         }
@@ -1328,11 +1340,40 @@ pub fn paint_flag(painter: &egui::Painter, rect: Rect, iso_num: &str) {
         }
     }
 
-    // Crisp dark subtle border around every flag.
+    // Subtle 3D satin fabric sheen + inner top highlight + bottom shadow so
+    // every flag reads like a crafted grand-strategy emblem instead of flat art.
+    clipped.rect_filled(
+        subrect(r, 0.0, 0.0, 1.0, 0.24),
+        0.0,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+    );
+    clipped.rect_filled(
+        subrect(r, 0.24, 0.0, 0.14, 1.0),
+        0.0,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+    );
+    clipped.rect_filled(
+        subrect(r, 0.56, 0.0, 0.16, 1.0),
+        0.0,
+        Color32::from_rgba_unmultiplied(0, 0, 0, 22),
+    );
+    clipped.rect_filled(
+        subrect(r, 0.0, 0.78, 1.0, 0.22),
+        0.0,
+        Color32::from_rgba_unmultiplied(0, 0, 0, 34),
+    );
+
+    // Crisp double bevel border (subtle inner gold-ivory edge + outer dark frame).
+    painter.rect_stroke(
+        rect.shrink(1.0),
+        CornerRadius::same(1),
+        Stroke::new(0.75, Color32::from_rgba_unmultiplied(236, 224, 194, 52)),
+        StrokeKind::Inside,
+    );
     painter.rect_stroke(
         rect,
-        CornerRadius::same(1),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(12, 16, 22, 190)),
+        CornerRadius::same(2),
+        Stroke::new(1.1, Color32::from_rgba_unmultiplied(10, 14, 20, 215)),
         StrokeKind::Inside,
     );
 }

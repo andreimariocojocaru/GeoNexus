@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -15,13 +15,16 @@ use crate::{
 
 pub struct MapPlugin;
 
-/// Flat border ribbon: sleek, crisp half-width in degrees (full 0.18°, down
-/// from chunky 0.44°), at z just above the flat nations.
-const FLAT_BORDER_HALF_WIDTH: f32 = 0.09;
+/// Flat international land border ribbon: crisp, refined hairline (full 0.072°),
+/// at z just above the flat nations.
+const FLAT_BORDER_HALF_WIDTH: f32 = 0.036;
 const FLAT_BORDER_Z: f32 = 0.005;
-/// Regional (admin-1 province) border ribbon: fine hairlines below the
+/// Finer maritime coastline ribbon so islands and peninsulas stay razor-sharp.
+const COAST_BORDER_HALF_WIDTH: f32 = 0.022;
+const COAST_BORDER_Z: f32 = 0.0044;
+/// Regional (admin-1 province) border ribbon: whisper-fine hairlines below the
 /// country border layer.
-const REGION_BORDER_HALF_WIDTH: f32 = 0.022;
+const REGION_BORDER_HALF_WIDTH: f32 = 0.013;
 const REGION_BORDER_Z: f32 = 0.0025;
 
 /// Miller cylindrical projection, parity with the web HOI4 map
@@ -61,9 +64,50 @@ fn graticule_color() -> Color {
     Color::srgba(170.0 / 255.0, 190.0 / 255.0, 206.0 / 255.0, 0.08)
 }
 
+/// Paired base mesh/material for the 2D flat map: clean political ocean +
+/// subtle base by default (no brown mountains), and optional 5400x2700 NASA
+/// Blue Marble satellite toggled via `GlobePresentation::Geographic`.
+#[derive(Resource)]
+struct MapPresentationAssets {
+    political_mesh: Handle<Mesh>,
+    political_material: Handle<StandardMaterial>,
+    satellite_mesh: Handle<Mesh>,
+    satellite_material: Handle<StandardMaterial>,
+}
+
 impl Plugin for MapPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_map);
+        app.add_systems(Startup, spawn_map)
+            .add_systems(Update, sync_map_presentation);
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn sync_map_presentation(
+    presentation: Res<crate::game::GlobePresentation>,
+    assets: Option<Res<MapPresentationAssets>>,
+    mut map_sea: Query<
+        (&mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>),
+        (With<Ocean>, With<MapSurface>),
+    >,
+) {
+    if !presentation.is_changed() {
+        return;
+    }
+    let Some(assets) = assets else {
+        return;
+    };
+    let (mesh, mat) = match *presentation {
+        crate::game::GlobePresentation::Political => {
+            (&assets.political_mesh, &assets.political_material)
+        }
+        crate::game::GlobePresentation::Geographic => {
+            (&assets.satellite_mesh, &assets.satellite_material)
+        }
+    };
+    for (mut m, mut mat_h) in &mut map_sea {
+        m.0 = mesh.clone();
+        mat_h.0 = mat.clone();
     }
 }
 
@@ -72,26 +116,56 @@ fn spawn_map(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    asset_server: Res<AssetServer>,
 ) {
-    // Countries load first: the terrain texture is rasterized from them.
+    // Countries load first so the clean political terrain/ocean base aligns to land.
     let countries = load_countries().unwrap_or_else(|err| {
         error!("Failed to load map countries: {err}");
         Vec::new()
     });
-    let terrain_image = generate_terrain_image(&countries);
+    let political_mesh = meshes.add(full_flat_quad_mesh());
+    let political_material = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        base_color_texture: Some(images.add(generate_terrain_image(&countries))),
+        perceptual_roughness: 0.9,
+        unlit: true,
+        ..default()
+    });
+
+    // Optional satellite Earth base: 5400x2700 NASA Blue Marble projected on
+    // the Miller grid mesh when `Satellite` is toggled in the dock.
+    let satellite_tex: Handle<Image> = asset_server
+        .load_builder()
+        .with_settings::<bevy::image::ImageLoaderSettings>(|settings| {
+            settings.sampler =
+                bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
+                    address_mode_u: bevy::image::ImageAddressMode::Repeat,
+                    ..default()
+                });
+        })
+        .load(crate::globe::BLUE_MARBLE_URI);
+    let satellite_mesh = meshes.add(sea_mesh());
+    let satellite_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.04, 1.0, 0.94),
+        base_color_texture: Some(satellite_tex),
+        perceptual_roughness: 0.9,
+        unlit: true,
+        ..default()
+    });
+
+    commands.insert_resource(MapPresentationAssets {
+        political_mesh: political_mesh.clone(),
+        political_material: political_material.clone(),
+        satellite_mesh,
+        satellite_material,
+    });
 
     commands.spawn((
         Name::new("MapSea"),
         Ocean,
         MapSurface,
-        Mesh3d(meshes.add(sea_mesh())),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            base_color_texture: Some(images.add(terrain_image)),
-            perceptual_roughness: 0.9,
-            unlit: true,
-            ..default()
-        })),
+        Mesh3d(political_mesh),
+        MeshMaterial3d(political_material),
         Transform::from_xyz(0.0, 0.0, -0.02),
         Visibility::Hidden,
     ));
@@ -110,15 +184,14 @@ fn spawn_map(
         Visibility::Hidden,
     ));
 
-    // Same shapes as the flat polygons below; borders computed before the
-    // Vec is consumed by the per-nation loop.
-    let border_segments = flat_border_segments(&countries);
+    // Same shapes as the flat polygons below; classify shared international
+    // frontiers separately from coastlines before consuming `countries`.
+    let (land_borders, coastlines) = flat_border_segments_classified(&countries);
     for country in countries {
         let Some(mesh) = flat_mesh(&country.polygons) else {
             continue;
         };
-        // Translucent HOI4 political wash (web alpha 0.46 in Politica) over
-        // the terrain texture; recolor keeps the alpha per surface/mode.
+        // Clean, rich political country fill (no heavy brown mountain overlay).
         let base = crate::countries::with_paint_alpha(
             nation_color(&country.iso_num),
             crate::game::MapMode::Politica,
@@ -169,8 +242,8 @@ fn spawn_map(
                 REGION_BORDER_HALF_WIDTH,
             ))),
             MeshMaterial3d(materials.add(StandardMaterial {
-                // Subtle regional boundaries so national borders stand out cleanly.
-                base_color: Color::srgba(24.0 / 255.0, 26.0 / 255.0, 30.0 / 255.0, 0.30),
+                // Whisper-subtle internal regional boundaries.
+                base_color: Color::srgba(32.0 / 255.0, 36.0 / 255.0, 42.0 / 255.0, 0.22),
                 metallic: 0.0,
                 unlit: true,
                 alpha_mode: AlphaMode::Blend,
@@ -180,17 +253,59 @@ fn spawn_map(
         ));
     }
 
-    if !border_segments.is_empty() {
+    if !coastlines.is_empty() {
+        commands.spawn((
+            Name::new("Map Coastlines"),
+            MapSurface,
+            Pickable::IGNORE,
+            Mesh3d(meshes.add(flat_borders_mesh_w(
+                &coastlines,
+                COAST_BORDER_Z,
+                COAST_BORDER_HALF_WIDTH,
+            ))),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                // Fine maritime slate shoreline without heavy black outline.
+                base_color: Color::srgba(24.0 / 255.0, 46.0 / 255.0, 62.0 / 255.0, 0.56),
+                metallic: 0.0,
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            })),
+            Visibility::Hidden,
+        ));
+    }
+
+    if !land_borders.is_empty() {
         commands.spawn((
             Name::new("Map CountryBorders"),
             // No Nation/NationPaint: recolor_nations_by_mode must not touch
             // this own-material entity.
             MapSurface,
             Pickable::IGNORE,
-            Mesh3d(meshes.add(flat_borders_mesh(&border_segments, FLAT_BORDER_Z))),
+            Mesh3d(meshes.add(flat_borders_mesh(&land_borders, FLAT_BORDER_Z))),
             MeshMaterial3d(materials.add(StandardMaterial {
-                // Warm dark charcoal-bronze country borders, crisp and defined.
-                base_color: Color::srgba(24.0 / 255.0, 22.0 / 255.0, 20.0 / 255.0, 0.72),
+                // Crisp, refined dark slate-umber international borders (no thick black bars).
+                base_color: Color::srgba(42.0 / 255.0, 38.0 / 255.0, 34.0 / 255.0, 0.72),
+                metallic: 0.0,
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            })),
+            Visibility::Hidden,
+        ));
+        // Subtle warm parchment micro-highlight inside international frontiers
+        // for a clean Hearts of Iron IV etched cartographic border feel.
+        commands.spawn((
+            Name::new("Map CountryBordersHighlight"),
+            MapSurface,
+            Pickable::IGNORE,
+            Mesh3d(meshes.add(flat_borders_mesh_w(
+                &land_borders,
+                FLAT_BORDER_Z + 0.0005,
+                FLAT_BORDER_HALF_WIDTH * 0.34,
+            ))),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: Color::srgba(222.0 / 255.0, 210.0 / 255.0, 184.0 / 255.0, 0.22),
                 metallic: 0.0,
                 unlit: true,
                 alpha_mode: AlphaMode::Blend,
@@ -201,7 +316,52 @@ fn spawn_map(
     }
 }
 
+/// Subdivided Miller-projected grid mesh whose UVs map every `(lon, lat)`
+/// directly into the equirectangular 5400x2700 NASA Blue Marble satellite PNG.
 fn sea_mesh() -> Mesh {
+    const COLS: usize = 144;
+    const ROWS: usize = 96;
+    let mut positions = Vec::with_capacity((COLS + 1) * (ROWS + 1));
+    let mut normals = Vec::with_capacity((COLS + 1) * (ROWS + 1));
+    let mut uvs = Vec::with_capacity((COLS + 1) * (ROWS + 1));
+    for r in 0..=ROWS {
+        let t_lat = r as f64 / ROWS as f64;
+        // lat goes from -84 (south, bottom) to +84 (north, top).
+        let lat = -84.0 + 168.0 * t_lat;
+        let y = miller_y(lat) as f32;
+        let v = ((90.0 - lat) / 180.0) as f32;
+        for c in 0..=COLS {
+            let t_lon = c as f64 / COLS as f64;
+            let lon = -180.0 + 360.0 * t_lon;
+            positions.push([lon as f32, y, 0.0]);
+            normals.push([0.0, 0.0, 1.0]);
+            uvs.push([t_lon as f32, v]);
+        }
+    }
+    let stride = (COLS + 1) as u32;
+    let mut indices = Vec::with_capacity(COLS * ROWS * 6);
+    for r in 0..ROWS as u32 {
+        for c in 0..COLS as u32 {
+            let a = r * stride + c;
+            let b = a + 1;
+            let d = (r + 1) * stride + c;
+            let e = d + 1;
+            indices.extend([a, b, e, a, e, d]);
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+/// Miller-aligned full-map quad for Miller-projected overlay textures (brown
+/// mountain relief overlay).
+fn full_flat_quad_mesh() -> Mesh {
     let (y_min, y_max) = flat_y_range();
     Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -217,8 +377,6 @@ fn sea_mesh() -> Mesh {
         ],
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4])
-    // UVs span the whole terrain texture: u = (lon+180)/360, v=0 at the
-    // north edge (y_max, image row 0), v=1 at the south edge.
     .with_inserted_attribute(
         Mesh::ATTRIBUTE_UV_0,
         vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
@@ -332,7 +490,10 @@ pub(crate) fn clipped_segment_pieces(a: (f64, f64), b: (f64, f64)) -> Vec<(Vec2,
 fn flat_mesh(polygons: &[geo::Polygon<f64>]) -> Option<Mesh> {
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
+    let (y_min, y_max) = flat_y_range();
+    let y_span = (y_max - y_min).max(1.0);
 
     for polygon in polygons {
         let triangulation = polygon.earcut_triangulation();
@@ -352,6 +513,10 @@ fn flat_mesh(polygons: &[geo::Polygon<f64>]) -> Option<Mesh> {
                     let p = flat_project(lon + offset, lat);
                     positions.push([p.x, p.y, 0.0]);
                     normals.push([0.0, 0.0, 1.0]);
+                    uvs.push([
+                        ((p.x + 180.0) / 360.0).clamp(0.0, 1.0),
+                        ((y_max - p.y) / y_span).clamp(0.0, 1.0),
+                    ]);
                 }
                 for i in 1..clipped.len() - 1 {
                     indices.extend([base, base + i as u32, base + i as u32 + 1]);
@@ -371,6 +536,7 @@ fn flat_mesh(polygons: &[geo::Polygon<f64>]) -> Option<Mesh> {
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
         .with_inserted_indices(Indices::U32(indices)),
     )
 }
@@ -388,9 +554,23 @@ fn segment_key(a: Vec2, b: Vec2) -> ((i64, i64), (i64, i64)) {
 
 /// Pure: exterior-ring segments projected through Miller, split at the
 /// antimeridian via `clipped_segment_pieces`, duplicates emitted once.
+#[cfg(test)]
 fn flat_border_segments(countries: &[CountryShape]) -> Vec<(Vec2, Vec2)> {
-    let mut seen: BTreeSet<((i64, i64), (i64, i64))> = BTreeSet::new();
-    let mut segments = Vec::new();
+    let (mut land, coast) = flat_border_segments_classified(countries);
+    land.extend(coast);
+    land
+}
+
+type FlatSegment2 = (Vec2, Vec2);
+type FlatSegmentKey = ((i64, i64), (i64, i64));
+
+/// Classify deduplicated projected country segments into `(international_land, coastlines)`:
+/// edges shared by >=2 polygons are international frontiers; single-owner edges
+/// are coastlines so they render thinner and crisper.
+fn flat_border_segments_classified(
+    countries: &[CountryShape],
+) -> (Vec<FlatSegment2>, Vec<FlatSegment2>) {
+    let mut counts: BTreeMap<FlatSegmentKey, (u8, FlatSegment2)> = BTreeMap::new();
     for country in countries {
         for polygon in &country.polygons {
             let ring: &[Coord<f64>] = &polygon.exterior().0;
@@ -406,20 +586,33 @@ fn flat_border_segments(countries: &[CountryShape]) -> Vec<(Vec2, Vec2)> {
                     continue;
                 }
                 for (pa, pb) in clipped_segment_pieces((a.x, a.y), (b.x, b.y)) {
-                    if pa != pb && seen.insert(segment_key(pa, pb)) {
-                        segments.push((pa, pb));
+                    if pa == pb {
+                        continue;
                     }
+                    let key = segment_key(pa, pb);
+                    counts
+                        .entry(key)
+                        .and_modify(|e| e.0 = e.0.saturating_add(1))
+                        .or_insert((1, (pa, pb)));
                 }
             }
         }
     }
-    segments
+    let mut land = Vec::new();
+    let mut coast = Vec::new();
+    for (_, (count, seg)) in counts {
+        if count >= 2 {
+            land.push(seg);
+        } else {
+            coast.push(seg);
+        }
+    }
+    (land, coast)
 }
 
-/// Pure: triangulated ribbon in the XY plane. Per segment: 2D perpendicular
-/// offset ±`half_width`, endpoints extended by the same amount along the
-/// direction (extended square caps close joins), fixed `z`. Degenerate
-/// segments are skipped. Winding faces +Z.
+/// Pure: triangulated ribbon in the XY plane. Uses minimal cap extension
+/// (`0.35 * half_width`) to close joins cleanly without alpha-blended dark
+/// vertex blobs. Degenerate segments are skipped. Winding faces +Z.
 fn flat_borders_mesh(segments: &[(Vec2, Vec2)], z: f32) -> Mesh {
     flat_borders_mesh_w(segments, z, FLAT_BORDER_HALF_WIDTH)
 }
@@ -427,14 +620,15 @@ fn flat_borders_mesh(segments: &[(Vec2, Vec2)], z: f32) -> Mesh {
 fn flat_borders_mesh_w(segments: &[(Vec2, Vec2)], z: f32, half_width: f32) -> Mesh {
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(segments.len() * 4);
     let mut indices: Vec<u32> = Vec::with_capacity(segments.len() * 6);
+    let cap = half_width * 0.35;
     for (a, b) in segments {
         let dir = (*b - *a).normalize_or_zero();
         if dir == Vec2::ZERO {
             continue;
         }
         let perp = Vec2::new(-dir.y, dir.x);
-        let a_ext = *a - dir * half_width;
-        let b_ext = *b + dir * half_width;
+        let a_ext = *a - dir * cap;
+        let b_ext = *b + dir * cap;
         let quad = [
             a_ext - perp * half_width,
             a_ext + perp * half_width,
@@ -990,8 +1184,8 @@ fn clamp_u8(v: f64) -> u8 {
     v.clamp(0.0, 255.0) as u8
 }
 
-/// Generate the flat-map terrain texture (ocean + biomes + hillshade +
-/// bathymetry shelves), 1024x482 RGBA, north-up rows.
+/// Generate the clean flat-map political ocean + subtle terrain texture,
+/// 1024x482 RGBA, north-up rows.
 fn generate_terrain_image(countries: &[CountryShape]) -> Image {
     let (tw, th) = (TERRAIN_TW as usize, TERRAIN_TH as usize);
     let land = rasterize_land(countries, tw, th);
@@ -1553,5 +1747,18 @@ mod tests {
             find_province(index, -175.0, 66.0).map(|p| p.name.as_str()),
             Some("della Čukotka")
         );
+    }
+
+    #[test]
+    fn hoi4_satellite_sea_mesh_uvs_cover_globe() {
+        let sea = sea_mesh();
+        assert!(sea.count_vertices() > 10_000);
+        let uvs = match sea.attribute(Mesh::ATTRIBUTE_UV_0).expect("sea uvs") {
+            bevy::mesh::VertexAttributeValues::Float32x2(uvs) => uvs,
+            _ => panic!("expected Float32x2 UVs"),
+        };
+        assert!(uvs
+            .iter()
+            .all(|[u, v]| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v)));
     }
 }

@@ -435,8 +435,190 @@ pub const RADIUS_XL: u8 = 11;
 /// `--radius-pill` 6px (theme.css:57).
 pub const RADIUS_PILL: u8 = 6;
 
+/// Custom egui font family for HOI4-style 3D embossed uppercase country names.
+pub const FONT_FAMILY_CARTO_COUNTRY: &str = "hoi4_country";
+/// Custom egui font family for HOI4-style italic ocean & sea labels.
+pub const FONT_FAMILY_CARTO_SEA: &str = "hoi4_sea";
+/// Custom egui font family for major city (capoluoghi) labels.
+pub const FONT_FAMILY_CARTO_CITY: &str = "hoi4_city";
+/// Custom egui font family for bold geometric-square UI headings, KPIs & rail.
+pub const FONT_FAMILY_UI_BOLD: &str = "ui_bold";
+
+fn resolved_carto_family(ctx: &egui::Context, family: &'static str) -> egui::FontFamily {
+    let target = egui::FontFamily::Name(family.into());
+    // `ctx.set_fonts` activates at the next frame's `begin_pass()`. Check the
+    // active `FontsView` definitions so Frame 1 falls back safely to
+    // `Proportional` instead of panicking inside `epaint`.
+    let ready = ctx.fonts(|f| f.definitions().families.contains_key(&target));
+    if ready {
+        target
+    } else {
+        egui::FontFamily::Proportional
+    }
+}
+
+pub fn font_carto_country(ctx: &egui::Context, size: f32) -> egui::FontId {
+    egui::FontId::new(size, resolved_carto_family(ctx, FONT_FAMILY_CARTO_COUNTRY))
+}
+
+pub fn font_carto_sea(ctx: &egui::Context, size: f32) -> egui::FontId {
+    egui::FontId::new(size, resolved_carto_family(ctx, FONT_FAMILY_CARTO_SEA))
+}
+
+pub fn font_carto_city(ctx: &egui::Context, size: f32) -> egui::FontId {
+    egui::FontId::new(size, resolved_carto_family(ctx, FONT_FAMILY_CARTO_CITY))
+}
+
+pub fn font_ui_bold(ctx: &egui::Context, size: f32) -> egui::FontId {
+    egui::FontId::new(size, resolved_carto_family(ctx, FONT_FAMILY_UI_BOLD))
+}
+
+struct CartoFontBlobs {
+    ui_body: Option<std::sync::Arc<[u8]>>,
+    ui_bold: Option<std::sync::Arc<[u8]>>,
+    country: Option<std::sync::Arc<[u8]>>,
+    sea: Option<std::sync::Arc<[u8]>>,
+    city: Option<std::sync::Arc<[u8]>>,
+}
+
+fn load_first_existing_font(candidates: &[&str]) -> Option<std::sync::Arc<[u8]>> {
+    let win_dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let win_fonts = std::path::PathBuf::from(win_dir).join("Fonts");
+    for name in candidates {
+        let paths = [
+            win_fonts.join(name),
+            std::path::PathBuf::from("C:\\Windows\\Fonts").join(name),
+            std::path::PathBuf::from("/usr/share/fonts/truetype/liberation").join(name),
+            std::path::PathBuf::from("/usr/share/fonts/truetype/dejavu").join(name),
+            std::path::PathBuf::from("/System/Library/Fonts/Supplemental").join(name),
+        ];
+        for path in paths {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if bytes.len() > 1024 {
+                    return Some(std::sync::Arc::from(bytes));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn carto_font_blobs() -> &'static CartoFontBlobs {
+    static BLOBS: std::sync::OnceLock<CartoFontBlobs> = std::sync::OnceLock::new();
+    BLOBS.get_or_init(|| CartoFontBlobs {
+        // Slightly squared geometric DIN-style UI font (Bahnschrift / Franklin Gothic Medium)
+        // for crisp, modern Hearts of Iron IV-inspired legibility across every panel.
+        ui_body: load_first_existing_font(&[
+            "bahnschrift.ttf",
+            "framd.ttf",
+            "segoeui.ttf",
+            "LiberationSans-Regular.ttf",
+            "DejaVuSans.ttf",
+        ]),
+        // Bold slightly-squared editorial sans for KPIs, nav rail, headers & buttons.
+        ui_bold: load_first_existing_font(&[
+            "framd.ttf",
+            "segoeuib.ttf",
+            "tahomabd.ttf",
+            "arialbd.ttf",
+            "LiberationSans-Bold.ttf",
+            "DejaVuSans-Bold.ttf",
+        ]),
+        // Bold condensed/chiseled grand-strategy display font for 3D embossed country names.
+        country: load_first_existing_font(&[
+            "georgiab.ttf",
+            "palab.ttf",
+            "framd.ttf",
+            "constanb.ttf",
+            "LiberationSerif-Bold.ttf",
+            "DejaVuSerif-Bold.ttf",
+        ]),
+        // Classic engraved italic serif for ocean & sea labels.
+        sea: load_first_existing_font(&[
+            "palabi.ttf",
+            "palai.ttf",
+            "georgiai.ttf",
+            "constani.ttf",
+            "LiberationSerif-Italic.ttf",
+            "DejaVuSerif-Italic.ttf",
+        ]),
+        // Crisp high-legibility screen serif for major cities (capoluoghi).
+        city: load_first_existing_font(&[
+            "georgiab.ttf",
+            "georgia.ttf",
+            "constanb.ttf",
+            "pala.ttf",
+            "LiberationSerif-Regular.ttf",
+            "DejaVuSerif.ttf",
+        ]),
+    })
+}
+
+/// Register the HOI4 geometric UI & cartographic font families once per `egui::Context`.
+pub fn ensure_cartographic_fonts(ctx: &egui::Context) {
+    let guard_id = egui::Id::new("geonexus_carto_fonts_v2");
+    let already = ctx.data_mut(|d| {
+        if d.get_temp::<bool>(guard_id).unwrap_or(false) {
+            true
+        } else {
+            d.insert_temp(guard_id, true);
+            false
+        }
+    });
+    if already {
+        return;
+    }
+
+    let mut defs = egui::FontDefinitions::default();
+    let fallback_chain = defs
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let blobs = carto_font_blobs();
+
+    // Upgrade the default Proportional family to our crisp geometric-square UI font.
+    if let Some(bytes) = &blobs.ui_body {
+        defs.font_data.insert(
+            "ui_geometric_body".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes.to_vec())),
+        );
+        let mut prop_chain = Vec::with_capacity(fallback_chain.len() + 1);
+        prop_chain.push("ui_geometric_body".to_owned());
+        prop_chain.extend(fallback_chain.iter().cloned());
+        defs.families
+            .insert(egui::FontFamily::Proportional, prop_chain);
+    }
+
+    let mut register = |family_name: &str, font_key: &str, blob: &Option<std::sync::Arc<[u8]>>| {
+        let mut chain = Vec::with_capacity(fallback_chain.len() + 1);
+        if let Some(bytes) = blob {
+            defs.font_data.insert(
+                font_key.to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes.to_vec())),
+            );
+            chain.push(font_key.to_owned());
+        }
+        chain.extend(fallback_chain.iter().cloned());
+        defs.families
+            .insert(egui::FontFamily::Name(family_name.into()), chain);
+    };
+
+    register(FONT_FAMILY_UI_BOLD, "ui_geometric_bold", &blobs.ui_bold);
+    register(
+        FONT_FAMILY_CARTO_COUNTRY,
+        "carto_country_serif",
+        &blobs.country,
+    );
+    register(FONT_FAMILY_CARTO_SEA, "carto_sea_italic", &blobs.sea);
+    register(FONT_FAMILY_CARTO_CITY, "carto_city_serif", &blobs.city);
+    ctx.set_fonts(defs);
+    ctx.request_repaint();
+}
+
 /// Apply the war-room theme to the dark egui style of `ctx`.
 pub fn apply_theme(ctx: &egui::Context) {
+    ensure_cartographic_fonts(ctx);
     ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
         style.visuals = war_room_visuals();
@@ -451,23 +633,22 @@ pub fn apply_theme(ctx: &egui::Context) {
         scroll.floating_width = 6.0;
         scroll.floating_allocated_width = 6.0;
         style.spacing.scroll = scroll;
-        // CSS typography scale: Body 13, Button 12.5, Small 11, Heading ~20,
-        // Monospace 12.5 (theme.css:100, 139-146, 252, 529).
+        // Enlarged, high-legibility grand-strategy typography scale across all panels.
         style
             .text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::proportional(11.0));
+            .insert(egui::TextStyle::Small, egui::FontId::proportional(12.5));
         style
             .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(13.0));
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.5));
         style
             .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(12.5));
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
         style
             .text_styles
-            .insert(egui::TextStyle::Heading, egui::FontId::proportional(20.0));
+            .insert(egui::TextStyle::Heading, egui::FontId::proportional(23.0));
         style
             .text_styles
-            .insert(egui::TextStyle::Monospace, egui::FontId::monospace(12.5));
+            .insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.5));
     });
 }
 
@@ -1940,7 +2121,7 @@ mod tests {
         assert_eq!(style.spacing.scroll.bar_width, 6.0);
         assert_eq!(
             style.text_styles.get(&egui::TextStyle::Body).unwrap().size,
-            13.0
+            14.5
         );
         assert_eq!(
             style
@@ -1948,11 +2129,11 @@ mod tests {
                 .get(&egui::TextStyle::Button)
                 .unwrap()
                 .size,
-            12.5
+            14.0
         );
         assert_eq!(
             style.text_styles.get(&egui::TextStyle::Small).unwrap().size,
-            11.0
+            12.5
         );
         assert_eq!(
             style
@@ -1960,7 +2141,7 @@ mod tests {
                 .get(&egui::TextStyle::Heading)
                 .unwrap()
                 .size,
-            20.0
+            23.0
         );
         assert_eq!(
             style
@@ -1968,7 +2149,7 @@ mod tests {
                 .get(&egui::TextStyle::Monospace)
                 .unwrap()
                 .size,
-            12.5
+            13.5
         );
         let widgets = &style.visuals.widgets;
         assert_eq!(widgets.inactive.weak_bg_fill, BUTTON_BG);

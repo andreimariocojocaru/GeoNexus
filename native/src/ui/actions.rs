@@ -287,19 +287,62 @@ pub(crate) fn run_plant_at(
     lat: Option<f32>,
     lon: Option<f32>,
 ) -> String {
+    run_plant_in_region(
+        market, wars, diplomacy, campaign, clock, economies, kind, None, None, lat, lon,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_plant_in_region(
+    market: &GlobalMarket,
+    wars: &ActiveWars,
+    diplomacy: &DiplomacyState,
+    campaign: &CampaignState,
+    clock: &GameClock,
+    economies: &mut Query<(&Nation, &mut NationEconomy)>,
+    kind: &str,
+    region_name: Option<String>,
+    region_max_slots: Option<u8>,
+    lat: Option<f32>,
+    lon: Option<f32>,
+) -> String {
     let mut nations: Vec<NationEconomy> = economies
         .iter()
         .map(|(_, economy)| economy.clone())
         .collect();
-    let message = match crate::economy::build_player_plant_at(
+    let message = match crate::economy::build_player_plant_in_region(
         &mut nations,
         market,
         wars,
         diplomacy,
         clock.day,
         kind,
+        region_name,
+        region_max_slots,
         lat,
         lon,
+        campaign.player_government,
+    ) {
+        Ok(message) | Err(message) => message,
+    };
+    write_back(economies, &nations);
+    message
+}
+
+pub(crate) fn run_expand_region_slot(
+    campaign: &CampaignState,
+    economies: &mut Query<(&Nation, &mut NationEconomy)>,
+    region_name: &str,
+    base_slots: u8,
+) -> String {
+    let mut nations: Vec<NationEconomy> = economies
+        .iter()
+        .map(|(_, economy)| economy.clone())
+        .collect();
+    let message = match crate::economy::expand_player_region_slot(
+        &mut nations,
+        region_name,
+        base_slots,
         campaign.player_government,
     ) {
         Ok(message) | Err(message) => message,

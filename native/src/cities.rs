@@ -19,6 +19,10 @@ pub struct CityAnchor {
     pub lat: f32,
     pub lon: f32,
     pub is_capital: bool,
+    /// Strategic visual tier: 1 = Major powers / primary hubs, 2 = Regional
+    /// centers, 3 = Minor capitals (shown only when zoomed in close so the map
+    /// never floods with red dots across smaller states).
+    pub tier: u8,
 }
 
 #[derive(Resource, Default, Clone, Debug)]
@@ -48,20 +52,69 @@ impl WorldCities {
         let mut cities = Vec::new();
         for brief in crate::economy::world_briefs() {
             let iso = brief.iso_num.as_str();
+            let major_power = brief.gdp_b >= 450.0
+                || matches!(
+                    iso,
+                    "380"
+                        | "250"
+                        | "724"
+                        | "276"
+                        | "826"
+                        | "840"
+                        | "643"
+                        | "156"
+                        | "392"
+                        | "356"
+                        | "076"
+                        | "124"
+                        | "036"
+                        | "616"
+                        | "804"
+                        | "792"
+                        | "682"
+                        | "410"
+                        | "484"
+                        | "032"
+                        | "360"
+                        | "710"
+                        | "818"
+                        | "566"
+                        | "364"
+                );
+            let regional_power = brief.gdp_b >= 160.0;
             if let Some(curated) = curated_cities(iso) {
-                for &(name, lat, lon, is_capital) in curated.iter().take(MAX_CITIES_PER_NATION) {
+                let cap_limit = if major_power {
+                    MAX_CITIES_PER_NATION
+                } else if regional_power {
+                    3
+                } else {
+                    2
+                };
+                for &(name, lat, lon, is_capital) in curated.iter().take(cap_limit) {
+                    let tier = if major_power {
+                        1
+                    } else if is_capital || regional_power {
+                        2
+                    } else {
+                        3
+                    };
                     cities.push(CityAnchor {
                         iso_num: brief.iso_num.clone(),
                         name: name.to_string(),
                         lat,
                         lon,
                         is_capital,
+                        tier,
                     });
                 }
                 continue;
             }
 
-            let mut nation_cities: Vec<CityAnchor> = Vec::with_capacity(MAX_CITIES_PER_NATION);
+            // Non-curated nations: keep the world clean and uncluttered — only
+            // mid-size regional economies get a second city; smaller states get
+            // their capital alone (tier 3, revealed only at close zoom).
+            let target_limit = if regional_power { 2 } else { 1 };
+            let mut nation_cities: Vec<CityAnchor> = Vec::with_capacity(target_limit);
             let mut seen_names: HashSet<String> = HashSet::new();
 
             // 1. Add real capital if it is not a generic "Capitale (...)" placeholder.
@@ -75,15 +128,16 @@ impl WorldCities {
                         lat: econ.lat as f32,
                         lon: econ.lon as f32,
                         is_capital: true,
+                        tier: if regional_power { 2 } else { 3 },
                     });
                 }
             }
 
-            // 2. Fill up to MAX_CITIES_PER_NATION using largest distinct admin-1 anchors.
+            // 2. Fill up to target_limit using largest distinct admin-1 anchors.
             if let Some(iso2) = iso_num_to_iso2(iso) {
                 if let Some(regions) = by_iso2.get(iso2) {
                     for (name, lat, lon, _) in regions {
-                        if nation_cities.len() >= MAX_CITIES_PER_NATION {
+                        if nation_cities.len() >= target_limit {
                             break;
                         }
                         let trimmed = name.trim();
@@ -109,6 +163,7 @@ impl WorldCities {
                             lat: *lat,
                             lon: *lon,
                             is_capital: is_cap,
+                            tier: if regional_power { 2 } else { 3 },
                         });
                     }
                 }
@@ -129,6 +184,7 @@ impl WorldCities {
                         lat: econ.lat as f32,
                         lon: econ.lon as f32,
                         is_capital: true,
+                        tier: 3,
                     });
                 }
             }
@@ -547,7 +603,7 @@ fn curated_cities(iso_num: &str) -> Option<&'static [(&'static str, f32, f32, bo
 
 /// ISO-3166 numeric (3-digit) to alpha-2 mapping used to match `admin1.json`
 /// regional anchors for nations without a curated city list.
-fn iso_num_to_iso2(iso_num: &str) -> Option<&'static str> {
+pub(crate) fn iso_num_to_iso2(iso_num: &str) -> Option<&'static str> {
     Some(match iso_num {
         "004" => "AF",
         "008" => "AL",

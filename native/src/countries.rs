@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -16,9 +16,12 @@ use crate::picking::{nation_look, NationFocus};
 
 const COUNTRY_RADIUS: f32 = GLOBE_RADIUS + 0.009;
 pub(crate) const BORDER_RADIUS: f32 = GLOBE_RADIUS + 0.013;
-/// Half-width of the globe border ribbon: sleek and well-defined (full width
-/// 0.0044 on R=2.0), crisp under FXAA without swallowing small states.
-const BORDER_HALF_WIDTH: f32 = 0.0022;
+const COAST_RADIUS: f32 = GLOBE_RADIUS + 0.0124;
+/// Half-width of international land borders on the 3D globe: razor-crisp and
+/// delicate (full width 0.0025 on R=2.0) instead of heavy black bars.
+const BORDER_HALF_WIDTH: f32 = 0.00125;
+/// Finer maritime shoreline half-width for coastlines on the 3D globe.
+const COAST_HALF_WIDTH: f32 = 0.00080;
 
 #[derive(Component)]
 pub struct GlobeSurface;
@@ -41,14 +44,16 @@ pub struct Nation {
     pub name: String,
 }
 
-/// (lat, lon) centroid plus visual mainland span (lon_span, lat_span in degrees)
-/// of the nation's largest exterior ring; used for country labels spanning
-/// cleanly along the territory.
+/// `(lat, lon)` centroid plus visual mainland span (`lon_span`, `lat_span`,
+/// `major_span` in degrees) and HOI4 cartographic tilt angle (`label_angle` in
+/// radians, positive = NW→SE) so country names stretch across the territory.
 #[derive(Component)]
 pub struct NationCentroid {
     pub lat_lon: (f32, f32),
     pub lon_span: f32,
     pub lat_span: f32,
+    pub major_span: f32,
+    pub label_angle: f32,
 }
 
 /// Spatial index of country land polygons (exterior rings + holes) used to
@@ -441,20 +446,20 @@ fn paint_color_with_context(
     }
 }
 
-/// Default/political alpha values: opaque on the globe; on the flat HOI4 map
-/// the political wash lets terrain relief breathe through while keeping warm
-/// political and thematic colors vivid and immediately legible.
+/// Default/political alpha values: opaque on the political globe; on the flat
+/// political map warm vivid colors lead clearly while letting gentle terrain
+/// nuance breathe through (and optional Satellite mode shows NASA Blue Marble).
 pub(crate) fn paint_alpha(mode: MapMode, is_map: bool) -> f32 {
     if !is_map {
         1.0
     } else if mode == MapMode::Politica {
-        0.58
+        0.64
     } else {
-        0.68
+        0.72
     }
 }
 
-const GEOGRAPHIC_GLOBE_FILL_ALPHA: f32 = 0.52;
+const GEOGRAPHIC_GLOBE_FILL_ALPHA: f32 = 0.44;
 
 fn paint_alpha_for_surface(mode: MapMode, is_map: bool, presentation: GlobePresentation) -> f32 {
     if is_map {
@@ -623,7 +628,7 @@ fn spawn_countries(
         Vec::new()
     });
     commands.insert_resource(CountryLandIndex::from_shapes(&countries));
-    let border_segments = border_segments(&countries);
+    let (land_borders, coastlines) = border_segments_classified(&countries);
 
     for country in countries {
         let Some(mesh) = country_mesh(&country.polygons) else {
@@ -634,8 +639,8 @@ fn spawn_countries(
             continue;
         };
         let base = nation_color(&country.iso_num);
-        let centroid = country.centroid();
-        let (lon_span, lat_span) = largest_exterior_span(&country.polygons);
+        let (centroid, lon_span, lat_span, major_span, label_angle) =
+            resolve_nation_label_anchor(&country.iso_num, &country.polygons, country.centroid());
         commands.spawn((
             Name::new(country.name.clone()),
             Nation {
@@ -646,6 +651,8 @@ fn spawn_countries(
                 lat_lon: centroid,
                 lon_span,
                 lat_span,
+                major_span,
+                label_angle,
             },
             NationPaint { base },
             GlobeSurface,
@@ -664,19 +671,40 @@ fn spawn_countries(
         ));
     }
 
-    if !border_segments.is_empty() {
+    if !coastlines.is_empty() {
+        commands.spawn((
+            Name::new("CountryCoastlines"),
+            GlobeSurface,
+            Pickable::IGNORE,
+            Mesh3d(meshes.add(ribbon_mesh_from_segments(
+                &coastlines,
+                COAST_RADIUS,
+                COAST_HALF_WIDTH,
+            ))),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                // Fine maritime slate shoreline so coasts look sharp without heavy black ink.
+                base_color: Color::srgba(24.0 / 255.0, 44.0 / 255.0, 62.0 / 255.0, 0.50),
+                metallic: 0.0,
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            })),
+        ));
+    }
+
+    if !land_borders.is_empty() {
         commands.spawn((
             Name::new("CountryBorders"),
             GlobeSurface,
             Pickable::IGNORE,
             Mesh3d(meshes.add(ribbon_mesh_from_segments(
-                &border_segments,
+                &land_borders,
                 BORDER_RADIUS,
                 BORDER_HALF_WIDTH,
             ))),
             MeshMaterial3d(materials.add(StandardMaterial {
-                // Warm dark charcoal-bronze borders, crisp and unobtrusive.
-                base_color: Color::srgba(24.0 / 255.0, 22.0 / 255.0, 20.0 / 255.0, 0.72),
+                // Crisp, defined warm charcoal-slate international frontiers.
+                base_color: Color::srgba(42.0 / 255.0, 38.0 / 255.0, 34.0 / 255.0, 0.72),
                 metallic: 0.0,
                 unlit: true,
                 alpha_mode: AlphaMode::Blend,
@@ -866,10 +894,17 @@ fn largest_exterior_centroid(polygons: &[Polygon<f64>]) -> (f32, f32) {
     }
 }
 
-/// `(lon_span, lat_span)` in degrees of the nation's largest exterior polygon,
-/// used to scale and space country labels gracefully along the country extent.
-fn largest_exterior_span(polygons: &[Polygon<f64>]) -> (f32, f32) {
-    let mut best: Option<(f64, (f32, f32))> = None;
+/// `(lon_span, lat_span, major_span, pca_angle_rad)` of the nation's largest
+/// exterior polygon. Computes principal visual axis via vertex covariance so
+/// elongated nations naturally tilt HOI4-style along their geographic spine.
+fn largest_exterior_geometry(polygons: &[Polygon<f64>]) -> (f32, f32, f32, f32) {
+    struct ExteriorBest {
+        area: f64,
+        pts: Vec<(f64, f64)>,
+        lon_span: f32,
+        lat_span: f32,
+    }
+    let mut best: Option<ExteriorBest> = None;
     for polygon in polygons {
         let ring = &polygon.exterior().0;
         if ring.len() < 3 {
@@ -882,6 +917,7 @@ fn largest_exterior_span(polygons: &[Polygon<f64>]) -> (f32, f32) {
         let mut prev_lon = ring[0].x;
         let mut area2 = 0.0;
         let mut prev_pt = (ring[0].x, ring[0].y);
+        let mut pts = Vec::with_capacity(ring.len());
         for point in ring {
             let lon = unwrap_lon(prev_lon, point.x);
             prev_lon = lon;
@@ -891,17 +927,116 @@ fn largest_exterior_span(polygons: &[Polygon<f64>]) -> (f32, f32) {
             max_lat = max_lat.max(point.y);
             area2 += prev_pt.0 * point.y - lon * prev_pt.1;
             prev_pt = (lon, point.y);
+            pts.push((lon, point.y));
         }
         let area = area2.abs();
-        let span = (
-            (max_lon - min_lon).max(0.5) as f32,
-            (max_lat - min_lat).max(0.5) as f32,
-        );
-        if best.is_none_or(|(best_area, _)| area > best_area) {
-            best = Some((area, span));
+        let lon_span = (max_lon - min_lon).max(0.5) as f32;
+        let lat_span = (max_lat - min_lat).max(0.5) as f32;
+        if best.as_ref().is_none_or(|b| area > b.area) {
+            best = Some(ExteriorBest {
+                area,
+                pts,
+                lon_span,
+                lat_span,
+            });
         }
     }
-    best.map(|(_, span)| span).unwrap_or((3.0, 2.0))
+    let Some(ExteriorBest {
+        pts,
+        lon_span,
+        lat_span,
+        ..
+    }) = best
+    else {
+        return (3.0, 2.0, 3.0, 0.0);
+    };
+    let n = pts.len().max(1) as f64;
+    let mx = pts.iter().map(|p| p.0).sum::<f64>() / n;
+    let my = pts.iter().map(|p| p.1).sum::<f64>() / n;
+    // Screen y grows downward while latitude grows upward, so screen dy = -(lat - my).
+    let mut cxx = 0.0;
+    let mut cyy = 0.0;
+    let mut cxy = 0.0;
+    for &(x, y) in &pts {
+        let dx = x - mx;
+        let dy = -(y - my);
+        cxx += dx * dx;
+        cyy += dy * dy;
+        cxy += dx * dy;
+    }
+    let trace = cxx + cyy;
+    let diff = cxx - cyy;
+    let disc = (diff * diff + 4.0 * cxy * cxy).sqrt();
+    let lam1 = (trace + disc) * 0.5;
+    let lam2 = ((trace - disc) * 0.5).max(1e-6);
+    let aspect = (lam1 / lam2).sqrt();
+    let raw_angle = 0.5 * (2.0 * cxy).atan2(diff);
+    // Only tilt genuinely elongated shapes; keep horizontal-ish nations level.
+    let angle = if aspect > 1.55 {
+        (raw_angle as f32).clamp(-0.78, 0.78)
+    } else {
+        0.0
+    };
+    let major_span = if angle.abs() > 0.12 {
+        let (s, c) = angle.sin_cos();
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for &(x, y) in &pts {
+            let proj = (x - mx) as f32 * c + (-(y - my) as f32) * s;
+            lo = lo.min(proj);
+            hi = hi.max(proj);
+        }
+        (hi - lo).max(lon_span * 0.85)
+    } else {
+        lon_span
+    };
+    (lon_span, lat_span, major_span, angle)
+}
+
+/// Resolve HOI4-grade cartographic label anchor `(lat_lon, lon_span, lat_span,
+/// major_span, angle_rad)` using curated mainland anchors for iconic/multi-part
+/// nations (preventing Alaska, French Guiana, or islands from pulling labels
+/// off the mainland) and PCA geometry for all others.
+fn resolve_nation_label_anchor(
+    iso_num: &str,
+    polygons: &[Polygon<f64>],
+    fallback_centroid: (f32, f32),
+) -> ((f32, f32), f32, f32, f32, f32) {
+    let (lon_span, lat_span, major_span, angle) = largest_exterior_geometry(polygons);
+    // Curated (lat, lon, major_span_deg, angle_deg) for iconic HOI4 shapes.
+    let curated: Option<(f32, f32, f32, f32)> = match iso_num {
+        "380" => Some((42.6, 12.6, 8.6, 36.0)), // Italia lungo lo stivale
+        "840" => Some((39.2, -98.5, 44.0, 0.0)), // Stati Uniti continentali
+        "250" => Some((46.6, 2.4, 9.2, 0.0)),   // Francia metropolitana
+        "643" => Some((62.0, 92.0, 96.0, 0.0)), // Russia continentale
+        "124" => Some((57.5, -104.0, 50.0, 0.0)), // Canada
+        "076" => Some((-10.5, -52.5, 29.0, 8.0)), // Brasile
+        "156" => Some((35.8, 103.5, 33.0, 0.0)), // Cina
+        "036" => Some((-25.0, 134.0, 31.0, 0.0)), // Australia
+        "356" => Some((22.2, 79.5, 16.5, 0.0)), // India
+        "578" => Some((64.6, 12.8, 13.0, -46.0)), // Norvegia
+        "752" => Some((62.5, 16.0, 12.0, -48.0)), // Svezia
+        "392" => Some((36.5, 138.2, 10.0, -40.0)), // Giappone
+        "152" => Some((-33.5, -70.6, 18.0, 48.0)), // Cile
+        "826" => Some((54.3, -2.5, 6.4, -14.0)), // Regno Unito
+        "724" => Some((40.2, -3.7, 8.6, 0.0)),  // Spagna
+        "276" => Some((51.2, 10.4, 6.8, 0.0)),  // Germania
+        "616" => Some((52.1, 19.2, 6.8, 0.0)),  // Polonia
+        "804" => Some((49.0, 31.4, 11.8, 0.0)), // Ucraina
+        "792" => Some((39.1, 35.2, 13.8, 0.0)), // Turchia
+        "032" => Some((-36.5, -64.5, 18.0, 18.0)), // Argentina
+        "484" => Some((23.5, -102.0, 16.5, 24.0)), // Messico
+        "554" => Some((-42.5, 172.0, 9.5, -42.0)), // Nuova Zelanda
+        "704" => Some((16.2, 107.2, 9.0, 34.0)), // Vietnam
+        "620" => Some((39.6, -8.1, 4.0, -12.0)), // Portogallo
+        "300" => Some((39.2, 22.4, 5.6, 14.0)), // Grecia
+        _ => None,
+    };
+    if let Some((lat, lon, span, deg)) = curated {
+        ((lat, lon), span, lat_span, span, deg.to_radians())
+    } else {
+        (fallback_centroid, lon_span, lat_span, major_span, angle)
+    }
 }
 
 fn unwrap_lon(prev: f64, lon: f64) -> f64 {
@@ -1099,9 +1234,23 @@ fn border_key(a: Coord<f64>, b: Coord<f64>) -> ((i64, i64), (i64, i64)) {
 
 /// Pure: exterior-ring segments of every polygon, at `BORDER_RADIUS`.
 /// Undirected duplicate segments (shared borders) are emitted once.
+#[cfg(test)]
 pub(crate) fn border_segments(countries: &[CountryShape]) -> Vec<(Vec3, Vec3)> {
-    let mut seen: BTreeSet<((i64, i64), (i64, i64))> = BTreeSet::new();
-    let mut segments = Vec::new();
+    let (mut land, coast) = border_segments_classified(countries);
+    land.extend(coast);
+    land
+}
+
+pub(crate) type BorderSegment3 = (Vec3, Vec3);
+type BorderKey = ((i64, i64), (i64, i64));
+
+/// Classify deduplicated globe border segments into `(international_land, coastlines)`:
+/// edges shared by >=2 polygons are international frontiers; single-owner edges
+/// are coastlines so they can be styled finer and cleaner.
+pub(crate) fn border_segments_classified(
+    countries: &[CountryShape],
+) -> (Vec<BorderSegment3>, Vec<BorderSegment3>) {
+    let mut counts: BTreeMap<BorderKey, (u8, BorderSegment3)> = BTreeMap::new();
     for country in countries {
         for polygon in &country.polygons {
             let ring: &[Coord<f64>] = &polygon.exterior().0;
@@ -1113,27 +1262,40 @@ pub(crate) fn border_segments(countries: &[CountryShape]) -> Vec<(Vec3, Vec3)> {
                 }
             }
             for (a, b) in pairs {
-                if a == b || !seen.insert(border_key(a, b)) {
+                if a == b {
                     continue;
                 }
-                segments.push((
-                    lat_lon_to_vec3(a.y as f32, a.x as f32, BORDER_RADIUS),
-                    lat_lon_to_vec3(b.y as f32, b.x as f32, BORDER_RADIUS),
-                ));
+                let key = border_key(a, b);
+                counts
+                    .entry(key)
+                    .and_modify(|e| e.0 = e.0.saturating_add(1))
+                    .or_insert_with(|| {
+                        (
+                            1,
+                            (
+                                lat_lon_to_vec3(a.y as f32, a.x as f32, BORDER_RADIUS),
+                                lat_lon_to_vec3(b.y as f32, b.x as f32, BORDER_RADIUS),
+                            ),
+                        )
+                    });
             }
         }
     }
-    segments
+    let mut land = Vec::new();
+    let mut coast = Vec::new();
+    for (_, (count, seg)) in counts {
+        if count >= 2 {
+            land.push(seg);
+        } else {
+            coast.push(seg);
+        }
+    }
+    (land, coast)
 }
 
 /// Pure: triangulated ribbon for spherical segments (wgpu lines are 1px,
-/// so borders need real geometry). Each segment becomes one quad: endpoints
-/// extended by `half_width` along the tangent direction (extended square
-/// caps close joins between adjacent segments without miter math), sides
-/// offset by ±`half_width` along perp = normalize(cross(radial, dir)).
-/// Every vertex is reprojected onto `radius` so the ribbon hugs the sphere.
-/// Degenerate segments (zero length / dir parallel to radial) are skipped.
-/// Normals are radial; winding faces outward.
+/// so borders need real geometry). Uses subtle cap overlap (`0.35 * half_width`)
+/// to close joins cleanly without alpha-blended dark vertex blobs.
 pub(crate) fn ribbon_mesh_from_segments(
     segments: &[(Vec3, Vec3)],
     radius: f32,
@@ -1142,16 +1304,17 @@ pub(crate) fn ribbon_mesh_from_segments(
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(segments.len() * 4);
     let mut normals: Vec<[f32; 3]> = Vec::with_capacity(segments.len() * 4);
     let mut indices: Vec<u32> = Vec::with_capacity(segments.len() * 6);
+    let cap = half_width * 0.35;
     for (a, b) in segments {
         let dir = (*b - *a).normalize_or_zero();
         if dir == Vec3::ZERO {
             continue;
         }
         let mut ok = true;
-        // Per-endpoint perp (radial at that endpoint), extended caps.
+        // Per-endpoint perp (radial at that endpoint), sleek minimal caps.
         let ends = [
-            (*a - dir * half_width, a.normalize_or_zero()),
-            (*b + dir * half_width, b.normalize_or_zero()),
+            (*a - dir * cap, a.normalize_or_zero()),
+            (*b + dir * cap, b.normalize_or_zero()),
         ];
         let mut perps = [Vec3::ZERO; 2];
         for (i, (_, n)) in ends.iter().enumerate() {

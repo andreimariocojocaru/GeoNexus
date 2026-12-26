@@ -49,7 +49,7 @@ const OCEAN_POLE: (u8, u8, u8) = (18, 28, 38); // #121c26
 pub const STAR_COUNT: usize = 600;
 pub const STAR_RADIUS: f32 = 40.0;
 pub const STAR_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
-const BLUE_MARBLE_URI: &str =
+pub(crate) const BLUE_MARBLE_URI: &str =
     "embedded://geonexus_native/assets/earth/world.topo.bathy.200401.3x5400x2700.png";
 
 // Plant markers (#69): compact, well-proportioned miniature pins seated flush

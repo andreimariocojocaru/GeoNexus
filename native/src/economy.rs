@@ -183,6 +183,13 @@ pub struct NationEconomy {
     /// Web `Nation.causalLog`: seeded or rebuilt monthly (cap 6).
     #[serde(default)]
     pub causal_log: Vec<CausalInsight>,
+    /// Extra energy-plant slot upgrades unlocked per admin-1 region (capped at
+    /// `MAX_REGION_SLOTS = 10` total slots per region).
+    #[serde(default)]
+    pub region_slot_upgrades: std::collections::BTreeMap<String, u8>,
+    /// Optional region assignment (`plant_index -> region_name`) for player-built plants.
+    #[serde(default)]
+    pub plant_regions: std::collections::BTreeMap<usize, String>,
     /// Coalition cohesion (0..=100, Issue #37 / #38): eroded by hostile bills,
     /// low values risk minister resignations and government collapse.
     #[serde(default = "default_coalition_cohesion")]
@@ -678,6 +685,9 @@ pub fn advance_world(
         crate::blocs::review(nations, intel, wars);
         let ai_news = run_major_ai(nations, market, wars, diplomacy, intel, day, month, rng);
         war_news.extend(ai_news);
+        if let Some(tech_news) = monthly_ai_tech_news(nations, day, month) {
+            war_news.push(tech_news);
+        }
         diplomacy::settle_month(
             diplomacy,
             intel,
@@ -3236,6 +3246,8 @@ fn economy_from_seed(seed: &WorldSeed) -> NationEconomy {
         last_cabinet_action_day: std::collections::HashMap::new(),
         history,
         causal_log,
+        region_slot_upgrades: std::collections::BTreeMap::new(),
+        plant_regions: std::collections::BTreeMap::new(),
         coalition_cohesion: default_coalition_cohesion(),
         active_bill: None,
         bloc: None,
@@ -3380,7 +3392,7 @@ pub fn opening_news(nations: &[NationEconomy]) -> Vec<crate::news::NewsDraft> {
         },
         NewsDraft {
             day: 0,
-            category: "economy",
+            category: "ai",
             severity: "warning",
             title: "Corsa globale a semiconduttori, AI e dazi: Washington e Pechino alzano la competizione".into(),
             body: "Stati Uniti e Cina rilanciano investimenti miliardari in chip, supercomputer ed energia per data center, ridisegnando le catene globali di fornitura e la domanda di minerali critici.".into(),
@@ -4949,6 +4961,20 @@ pub fn decommission_player_plant(
         0.0
     };
     nations[nation_index].plants.remove(index);
+    let shifted_regions: std::collections::BTreeMap<usize, String> = nations[nation_index]
+        .plant_regions
+        .iter()
+        .filter_map(|(&k, v)| {
+            if k == index {
+                None
+            } else if k > index {
+                Some((k - 1, v.clone()))
+            } else {
+                Some((k, v.clone()))
+            }
+        })
+        .collect();
+    nations[nation_index].plant_regions = shifted_regions;
     nations[nation_index].treasury_b = round2(nations[nation_index].treasury_b + refund);
     if plant.kind == PlantKind::Coal {
         nations[nation_index]
@@ -4977,7 +5003,130 @@ pub fn build_player_plant(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+pub const MAX_REGION_SLOTS: u8 = 10;
+pub const REGION_EXPAND_COST_B: f64 = 1.8;
+pub const REGION_EXPAND_COST_CP: f64 = 4.0;
+
+/// Deterministic baseline energy-plant slot capacity (`1..=8`) for an admin-1
+/// region based on geographic area & industrial prominence, expandable up to
+/// `MAX_REGION_SLOTS` (10).
+pub fn base_region_slots(region_name: &str, area_deg2: f64) -> u8 {
+    let lower = region_name.to_lowercase();
+    let industrial_boost: u8 = if lower.contains("lombard")
+        || lower.contains("california")
+        || lower.contains("texas")
+        || lower.contains("île-de-france")
+        || lower.contains("ile-de-france")
+        || lower.contains("bayern")
+        || lower.contains("nordrhein")
+        || lower.contains("guangdong")
+        || lower.contains("tokyo")
+        || lower.contains("catal")
+        || lower.contains("madrid")
+        || lower.contains("lazio")
+        || lower.contains("piemonte")
+        || lower.contains("veneto")
+        || lower.contains("emilia")
+    {
+        2
+    } else if lower.contains("sicilia")
+        || lower.contains("campania")
+        || lower.contains("puglia")
+        || lower.contains("toscana")
+        || lower.contains("sardegna")
+        || lower.contains("andaluc")
+        || lower.contains("valenc")
+        || lower.contains("auvergne")
+        || lower.contains("nouvelle-aquitaine")
+    {
+        1
+    } else {
+        0
+    };
+    let area_base: u8 = if area_deg2 >= 18.0 {
+        7
+    } else if area_deg2 >= 7.0 {
+        6
+    } else if area_deg2 >= 3.0 {
+        5
+    } else if area_deg2 >= 1.5 {
+        4
+    } else if area_deg2 >= 0.65 {
+        3
+    } else if area_deg2 >= 0.25 {
+        2
+    } else {
+        1
+    };
+    (area_base + industrial_boost).clamp(1, 8)
+}
+
+impl NationEconomy {
+    pub fn region_max_slots(&self, region_name: &str, base_slots: u8) -> u8 {
+        let extra = self
+            .region_slot_upgrades
+            .get(region_name)
+            .copied()
+            .unwrap_or(0);
+        base_slots.saturating_add(extra).min(MAX_REGION_SLOTS)
+    }
+
+    pub fn region_used_slots(&self, region_name: &str) -> usize {
+        self.plant_regions
+            .values()
+            .filter(|r| r.as_str() == region_name)
+            .count()
+    }
+
+    pub fn plant_region(&self, index: usize) -> Option<&str> {
+        self.plant_regions.get(&index).map(String::as_str)
+    }
+}
+
+/// Invest treasury & political capital to unlock +1 regional energy slot
+/// (up to `MAX_REGION_SLOTS = 10`) in a specific admin-1 region.
+pub fn expand_player_region_slot(
+    nations: &mut [NationEconomy],
+    region_name: &str,
+    base_slots: u8,
+    government: bool,
+) -> Result<String, String> {
+    if !government {
+        return Err("Solo il governo può espandere la rete energetica regionale".into());
+    }
+    let player = player_iso();
+    let Some(nation) = nations.iter_mut().find(|n| n.iso_num == player) else {
+        return Err("Nazione giocatore assente".into());
+    };
+    let current = nation.region_max_slots(region_name, base_slots);
+    if current >= MAX_REGION_SLOTS {
+        return Err(format!(
+            "{region_name} ha già raggiunto il massimo di {MAX_REGION_SLOTS} slot energetici"
+        ));
+    }
+    if nation.political_capital < REGION_EXPAND_COST_CP {
+        return Err(format!(
+            "Servono {:.0} CP per potenziare la rete in {region_name}",
+            REGION_EXPAND_COST_CP
+        ));
+    }
+    if nation.treasury_b <= -30.0 {
+        return Err("Cassa oltre il limite di debito (-30 mld $)".into());
+    }
+    nation.political_capital = round2((nation.political_capital - REGION_EXPAND_COST_CP).max(0.0));
+    nation.treasury_b = round2(nation.treasury_b - REGION_EXPAND_COST_B);
+    let entry = nation
+        .region_slot_upgrades
+        .entry(region_name.to_string())
+        .or_insert(0);
+    *entry = entry.saturating_add(1);
+    let updated = nation.region_max_slots(region_name, base_slots);
+    Ok(format!(
+        "Rete potenziata in {region_name}: ora {updated}/{MAX_REGION_SLOTS} slot disponibili (-${REGION_EXPAND_COST_B:.1}B, -{REGION_EXPAND_COST_CP:.0} CP)"
+    ))
+}
+
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn build_player_plant_at(
     nations: &mut [NationEconomy],
     market: &GlobalMarket,
@@ -4985,6 +5134,25 @@ pub fn build_player_plant_at(
     diplomacy: &DiplomacyState,
     day: u32,
     kind: &str,
+    lat: Option<f32>,
+    lon: Option<f32>,
+    government: bool,
+) -> Result<String, String> {
+    build_player_plant_in_region(
+        nations, market, wars, diplomacy, day, kind, None, None, lat, lon, government,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_player_plant_in_region(
+    nations: &mut [NationEconomy],
+    market: &GlobalMarket,
+    wars: &ActiveWars,
+    diplomacy: &DiplomacyState,
+    day: u32,
+    kind: &str,
+    region_name: Option<String>,
+    region_max_slots: Option<u8>,
     lat: Option<f32>,
     lon: Option<f32>,
     government: bool,
@@ -5011,6 +5179,14 @@ pub fn build_player_plant_at(
     if nations[index].treasury_b <= -30.0 {
         return Err("Cassa oltre il limite di debito".into());
     }
+    if let (Some(region), Some(max_slots)) = (region_name.as_deref(), region_max_slots) {
+        let used = nations[index].region_used_slots(region);
+        if used >= max_slots as usize {
+            return Err(format!(
+                "Regione {region} piena ({used}/{max_slots} slot): espandi la rete regionale (+1 Slot) o scegli un'altra regione"
+            ));
+        }
+    }
     let coords = match (lat, lon) {
         (Some(la), Some(lo)) if la.is_finite() && lo.is_finite() => {
             let norm_lon = if (-180.0..=180.0).contains(&lo) {
@@ -5025,11 +5201,88 @@ pub fn build_player_plant_at(
     let month = crate::game::GameClock { day }.month_index();
     let grid = grid_snapshot(nations);
     let mods = treaty_mods(player, &grid, wars, diplomacy);
+    let new_plant_idx = nations[index].plants.len();
     nations[index].start_plant(kind, market, day, month, mods, coords.0, coords.1);
-    Ok(if coords.0.is_some() {
+    if let Some(ref region) = region_name {
+        nations[index]
+            .plant_regions
+            .insert(new_plant_idx, region.clone());
+    }
+    Ok(if let Some(region) = region_name {
+        format!("Cantiere {} avviato in {region}", kind.label_it())
+    } else if coords.0.is_some() {
         format!("Cantiere {} avviato nel sito selezionato", kind.label_it())
     } else {
         "Cantiere avviato".into()
+    })
+}
+
+/// Periodic 2026 geopolitical & economic Artificial Intelligence news bulletins
+/// emitted every other month during simulation.
+fn monthly_ai_tech_news(
+    nations: &[NationEconomy],
+    day: u32,
+    month: u8,
+) -> Option<crate::news::NewsDraft> {
+    if !month.is_multiple_of(2) {
+        return None;
+    }
+    let player = nations
+        .iter()
+        .find(|n| n.iso_num == player_iso())
+        .or_else(|| nations.first())?;
+    let slot = ((day / 60) as usize) % 6;
+    let (severity, title, body, iso) = match slot {
+        0 => (
+            "info",
+            format!(
+                "{}: supercomputer sovrani per l'Intelligenza Artificiale, boom di richiesta elettrica",
+                player.name
+            ),
+            "I nuovi data center dedicati all'addestramento di modelli IA spingono produttività industriale e domanda elettrica ad alta affidabilità 24/7.".to_string(),
+            player.iso_num.clone(),
+        ),
+        1 => (
+            "warning",
+            "G7 e UE: nuove regole sull'Intelligenza Artificiale e controllo esportazioni di chip avanzati".to_string(),
+            "Le grandi potenze serrano la competizione sui semiconduttori litografici e sui modelli fondazionali strategici per industria e cyber-difesa.".to_string(),
+            "840".to_string(),
+        ),
+        2 => (
+            "info",
+            "Difesa & Intelligenza Artificiale: droni autonomi e analisi satellitare in tempo reale".to_string(),
+            "Gli stati maggiori investono in sistemi IA di supporto tattico, sorveglianza orbitale e guerra elettronica per ridurre i tempi di risposta.".to_string(),
+            "250".to_string(),
+        ),
+        3 => (
+            "warning",
+            "Mercato del lavoro e automazione IA: i sindacati chiedono piani di riqualificazione".to_string(),
+            "L'adozione rapida dell'Intelligenza Artificiale nei servizi finanziari e nella manifattura aumenta i margini ma apre tensioni sulla transizione occupazionale.".to_string(),
+            player.iso_num.clone(),
+        ),
+        4 => (
+            "info",
+            "Corsa Asia-Occidente nei modelli IA open-weight: Pechino annuncia nuovi poli GPU".to_string(),
+            "La competizione tecnologica globale accelera gli investimenti in reti elettriche dedicate, calcolo quantistico e sovranità digitale nazionale.".to_string(),
+            "156".to_string(),
+        ),
+        _ => (
+            "info",
+            format!(
+                "{}: l'Intelligenza Artificiale entra nella diagnostica sanitaria e nelle smart grid",
+                player.name
+            ),
+            "I programmi di digitalizzazione pubblica sfruttano modelli predittivi per bilanciare i picchi di rete elettrica e ridurre le liste d'attesa.".to_string(),
+            player.iso_num.clone(),
+        ),
+    };
+    Some(crate::news::NewsDraft {
+        day,
+        category: "ai",
+        severity,
+        title,
+        body,
+        nation_iso: iso,
     })
 }
 
@@ -7227,7 +7480,8 @@ mod b3_tests {
             "copertura al {}%",
             js_round(ukraine.energy_reserve_ratio * 100.0)
         )));
-        assert_eq!(snapshot.news[3].category, "economy");
+        // Native extension: Day-0 AI & semiconductor race bulletin uses the dedicated "ai" category.
+        assert_eq!(snapshot.news[3].category, "ai");
         assert_eq!(snapshot.news[3].severity, "warning");
         assert_eq!(snapshot.news[3].nation_iso, "840");
         assert_eq!(

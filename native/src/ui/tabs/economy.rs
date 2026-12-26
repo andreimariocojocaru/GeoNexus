@@ -59,6 +59,71 @@ pub(crate) fn laffer_row_metrics(
 
 type SliderPreview<'a> = &'a mut dyn FnMut(&mut egui::Ui, f64);
 
+/// Sovereign credit rating & macro regime diagnostic for the redesigned
+/// Ministry of Finance Economy dashboard.
+pub(crate) fn sovereign_credit_rating(
+    economy: &NationEconomy,
+) -> (&'static str, egui::Color32, &'static str) {
+    let score = 100.0
+        - (economy.debt_to_gdp_pct - 60.0).max(0.0) * 0.48
+        - (economy.spread_bps - 75.0).max(0.0) * 0.16
+        + economy.gdp_growth_pct * 5.0
+        + economy.monthly_balance_b.clamp(-12.0, 8.0) * 1.6;
+    if score >= 82.0 {
+        (
+            "AAA",
+            crate::theme::TEXT_OK,
+            "Solvibilità massima · rifinanziamento a basso costo",
+        )
+    } else if score >= 68.0 {
+        (
+            "AA",
+            crate::theme::TEXT_OK,
+            "Forte fiducia dei mercati · spread contenuto",
+        )
+    } else if score >= 54.0 {
+        (
+            "A",
+            crate::theme::ACCENT_STEEL,
+            "Stabile · vigilanza su deficit e riforme",
+        )
+    } else if score >= 40.0 {
+        (
+            "BBB",
+            crate::theme::TEXT_WARN,
+            "Investment grade sotto pressione · attenzione allo spread",
+        )
+    } else if score >= 26.0 {
+        (
+            "BB",
+            crate::theme::ACCENT_AMBER,
+            "Rischio speculativo · interessi elevati sul debito",
+        )
+    } else {
+        (
+            "CCC",
+            crate::theme::TEXT_DANGER,
+            "Allarme solvibilità · alto rischio crisi del debito",
+        )
+    }
+}
+
+pub(crate) fn macro_regime_diagnosis(economy: &NationEconomy) -> (&'static str, egui::Color32) {
+    if economy.debt_to_gdp_pct > 155.0 && economy.spread_bps > 260.0 {
+        ("Stress Fiscale", crate::theme::TEXT_DANGER)
+    } else if economy.gdp_growth_pct < 0.0 && economy.inflation_pct >= 4.0 {
+        ("Stagflazione", crate::theme::TEXT_DANGER)
+    } else if economy.gdp_growth_pct < 0.0 {
+        ("Recessione", crate::theme::ACCENT_CRIMSON)
+    } else if economy.inflation_pct >= 4.5 {
+        ("Surriscaldamento", crate::theme::TEXT_WARN)
+    } else if economy.gdp_growth_pct >= 2.2 {
+        ("Espansione", crate::theme::TEXT_OK)
+    } else {
+        ("Equilibrio", crate::theme::ACCENT_STEEL)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn economy_slider_row(
     ui: &mut egui::Ui,
@@ -88,8 +153,7 @@ pub(crate) fn economy_slider_row(
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(label)
-                    .size(12.5)
-                    .strong()
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 14.0))
                     .color(crate::theme::TEXT_PRIMARY),
             );
             if let Some(peak) = laffer_peak {
@@ -139,8 +203,7 @@ pub(crate) fn economy_slider_row(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(&value_text)
-                        .size(11.5)
-                        .strong()
+                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
                         .color(value_color),
                 );
             });
@@ -280,18 +343,104 @@ pub(crate) fn draw_tab_economy(
     };
     let read_only = !world.5.player_government;
     if economy_ui.sub_tab != EconomySubTab::Chains {
-        // Fiscal summary header (web EconomyPanel:71-114).
+        // Ministry of Finance strategic overview: Sovereign Credit Rating,
+        // Macro Regime, visual Entrate vs Spese+Interessi budget bar.
+        let (rating, rating_color, rating_hint) = sovereign_credit_rating(economy);
+        let (regime, regime_color) = macro_regime_diagnosis(economy);
+        let total_out = economy.monthly_expense_b + economy.monthly_interest_b;
+        let interest_share_pct = if total_out > 0.01 {
+            (economy.monthly_interest_b / total_out * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
         egui::Frame::new()
             .fill(crate::theme::BG_CARD)
-            .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE))
-            .corner_radius(egui::CornerRadius::same(8))
-            .inner_margin(egui::Margin::symmetric(10, 8))
+            .stroke(egui::Stroke::new(1.2, crate::theme::BORDER_STRONG))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(12, 10))
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    egui::Frame::new()
+                        .fill(crate::theme::BG_INPUT)
+                        .stroke(egui::Stroke::new(1.2, rating_color))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(9, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(format!("RATING {rating}"))
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
+                                    .color(rating_color),
+                            );
+                        });
+                    egui::Frame::new()
+                        .fill(crate::theme::BG_INPUT)
+                        .stroke(egui::Stroke::new(1.0, regime_color))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(9, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(regime.to_uppercase())
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 12.0))
+                                    .color(regime_color),
+                            );
+                        });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Interessi = {interest_share_pct:.0}% uscite"
+                            ))
+                            .font(crate::theme::font_ui_bold(ui.ctx(), 12.0))
+                            .color(if interest_share_pct >= 18.0 {
+                                crate::theme::TEXT_DANGER
+                            } else {
+                                crate::theme::TEXT_SECONDARY
+                            }),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(rating_hint)
+                        .size(12.0)
+                        .color(crate::theme::TEXT_SECONDARY),
+                );
+                ui.add_space(6.0);
+                // Visual Entrate vs Spese+Interessi comparison bar.
+                let bar_w = ui.available_width().max(100.0);
+                let max_b = economy.monthly_revenue_b.max(total_out).max(1.0);
+                let rev_frac = (economy.monthly_revenue_b / max_b).clamp(0.0, 1.0) as f32;
+                let exp_frac = (economy.monthly_expense_b / max_b).clamp(0.0, 1.0) as f32;
+                let int_frac = (economy.monthly_interest_b / max_b).clamp(0.0, 1.0) as f32;
+                let (b1, _) = ui.allocate_exact_size(egui::vec2(bar_w, 7.0), egui::Sense::hover());
+                ui.painter().rect_filled(b1, 3.0, crate::theme::BG_INPUT);
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(b1.min, egui::vec2(bar_w * rev_frac, 7.0)),
+                    3.0,
+                    crate::theme::ACCENT_EMERALD,
+                );
+                ui.add_space(3.0);
+                let (b2, _) = ui.allocate_exact_size(egui::vec2(bar_w, 7.0), egui::Sense::hover());
+                ui.painter().rect_filled(b2, 3.0, crate::theme::BG_INPUT);
+                let exp_w = bar_w * exp_frac;
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(b2.min, egui::vec2(exp_w, 7.0)),
+                    3.0,
+                    crate::theme::ACCENT_AMBER,
+                );
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(b2.left() + exp_w, b2.top()),
+                        egui::vec2((bar_w * int_frac).min((bar_w - exp_w).max(0.0)), 7.0),
+                    ),
+                    3.0,
+                    crate::theme::ACCENT_CRIMSON,
+                );
+                ui.add_space(6.0);
                 ui.columns(3, |columns| {
                     columns[0].label(
-                        egui::RichText::new("Entrate / mese")
-                            .size(10.0)
-                            .strong()
+                        egui::RichText::new("ENTRATE / MESE")
+                            .font(crate::theme::font_ui_bold(columns[0].ctx(), 11.0))
                             .color(crate::theme::TEXT_MUTED),
                     );
                     columns[0].label(
@@ -299,47 +448,40 @@ pub(crate) fn draw_tab_economy(
                             "+{}",
                             crate::economy::format_billions(economy.monthly_revenue_b)
                         ))
-                        .size(15.0)
-                        .strong()
+                        .font(crate::theme::font_ui_bold(columns[0].ctx(), 17.5))
                         .color(crate::theme::ACCENT_EMERALD),
                     );
                     columns[1].label(
-                        egui::RichText::new("Spese + Interessi")
-                            .size(10.0)
-                            .strong()
+                        egui::RichText::new("SPESE + INTERESSI")
+                            .font(crate::theme::font_ui_bold(columns[1].ctx(), 11.0))
                             .color(crate::theme::TEXT_MUTED),
                     );
                     columns[1].label(
                         egui::RichText::new(format!(
                             "-{}",
-                            crate::economy::format_billions(
-                                economy.monthly_expense_b + economy.monthly_interest_b
-                            )
+                            crate::economy::format_billions(total_out)
                         ))
-                        .size(15.0)
-                        .strong()
+                        .font(crate::theme::font_ui_bold(columns[1].ctx(), 17.5))
                         .color(crate::theme::ACCENT_CRIMSON),
                     );
                     columns[1].label(
                         egui::RichText::new(format!(
-                            "di cui interessi {}",
+                            "interessi {}",
                             crate::economy::format_billions(economy.monthly_interest_b)
                         ))
-                        .size(10.5)
-                        .color(crate::theme::TEXT_MUTED),
+                        .size(12.0)
+                        .color(crate::theme::TEXT_SECONDARY),
                     );
                     columns[2].label(
-                        egui::RichText::new("Saldo Mensile")
-                            .size(10.0)
-                            .strong()
+                        egui::RichText::new("SALDO MENSILE")
+                            .font(crate::theme::font_ui_bold(columns[2].ctx(), 11.0))
                             .color(crate::theme::TEXT_MUTED),
                     );
                     columns[2].label(
                         egui::RichText::new(crate::economy::format_signed_billions(
                             economy.monthly_balance_b,
                         ))
-                        .size(15.0)
-                        .strong()
+                        .font(crate::theme::font_ui_bold(columns[2].ctx(), 17.5))
                         .color(if economy.monthly_balance_b >= 0.0 {
                             crate::theme::ACCENT_EMERALD
                         } else {

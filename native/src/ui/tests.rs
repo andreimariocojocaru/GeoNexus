@@ -483,21 +483,21 @@ fn switch_map_view_clears_hover_but_keeps_selection() {
 
 #[test]
 fn floating_shell_geometry_matches_web_clamps_and_offsets() {
-    assert_eq!(drawer_width(1000.0), 460.0);
-    assert!((drawer_width(1400.0) - 476.0).abs() < 0.01);
-    assert_eq!(drawer_width(1600.0), 540.0);
-    assert_eq!(drawer_width(1920.0), 540.0);
+    assert_eq!(drawer_width(1000.0), 500.0);
+    assert!((drawer_width(1400.0) - 532.0).abs() < 0.01);
+    assert_eq!(drawer_width(1600.0), 600.0);
+    assert_eq!(drawer_width(1920.0), 600.0);
     assert_eq!(inspector_width(900.0), 324.0);
     assert_eq!(inspector_width(1000.0), 356.0);
     assert_eq!(inspector_width(1920.0), 356.0);
-    assert_eq!(rail_area_offset(), [12.0, 70.0]);
-    assert_eq!(drawer_area_offset(), [94.0, 70.0]);
+    assert_eq!(rail_area_offset(), [12.0, 78.0]);
+    assert_eq!(drawer_area_offset(), [118.0, 78.0]);
     assert_eq!(dock_area_offset(), [-14.0, -48.0]);
-    assert_eq!(inspector_area_offset(), [-14.0, 70.0]);
-    assert_eq!(rail_max_height(660.0), 526.0);
-    assert_eq!(rail_max_height(900.0), 766.0);
-    assert_eq!(drawer_height(900.0), 782.0);
-    assert_eq!(inspector_max_height(900.0), 682.0);
+    assert_eq!(inspector_area_offset(), [-14.0, 78.0]);
+    assert_eq!(rail_max_height(660.0), 518.0);
+    assert_eq!(rail_max_height(900.0), 758.0);
+    assert_eq!(drawer_height(900.0), 774.0);
+    assert_eq!(inspector_max_height(900.0), 674.0);
     assert_eq!(drawer_footer_height(0.0), 51.0);
     assert_eq!(drawer_footer_height(14.0), 71.0);
 }
@@ -569,7 +569,7 @@ fn floating_shell_widgets_paint_headless_in_middle_order() {
                 let mut mode = MapMode::Politica;
                 assert!(!map_mode_combo(ui, &mut mode));
                 let rail = rail_button(ui, UiTab::World, true, true, "Mondo");
-                assert_eq!(rail.rect.size(), egui::vec2(58.0, 52.0));
+                assert_eq!(rail.rect.size(), egui::vec2(82.0, 62.0));
             });
         assert!(area.response.rect.is_positive());
     });
@@ -579,6 +579,7 @@ fn floating_shell_widgets_paint_headless_in_middle_order() {
 #[test]
 fn news_category_labels_and_filter_order_match_web() {
     assert_eq!(news_category_label("war"), "Guerra");
+    assert_eq!(news_category_label("ai"), "Intelligenza Artificiale");
     assert_eq!(news_category_label("energy"), "Energia");
     assert_eq!(news_category_label("economy"), "Economia");
     assert_eq!(news_category_label("politics"), "Politica");
@@ -587,7 +588,7 @@ fn news_category_labels_and_filter_order_match_web() {
     assert_eq!(news_category_label("general"), "Generale");
 
     let mut news = NewsLog::default();
-    for category in ["energy", "war", "politics", "energy", "general"] {
+    for category in ["energy", "ai", "war", "politics", "energy", "general"] {
         news.push_draft(&crate::news::NewsDraft {
             day: 1,
             category,
@@ -599,7 +600,7 @@ fn news_category_labels_and_filter_order_match_web() {
     }
     assert_eq!(
         news_filter_categories(&news),
-        vec!["war", "energy", "politics", "general"]
+        vec!["war", "ai", "energy", "politics", "general"]
     );
 }
 
@@ -1154,4 +1155,125 @@ fn map_legend_chips_paint_compactly_in_every_mode() {
         });
         output.textures_delta.clear();
     }
+}
+
+#[test]
+fn hoi4_cartographic_fonts_seas_and_city_labels_render_cleanly() {
+    assert!(WORLD_SEA_LABELS.iter().any(|s| s.name == "OCEANO INDIANO"));
+    assert!(WORLD_SEA_LABELS.iter().any(|s| s.name == "OCEANO PACIFICO"));
+    assert!(WORLD_SEA_LABELS
+        .iter()
+        .any(|s| s.name == "OCEANO ATLANTICO"));
+    assert!(WORLD_SEA_LABELS
+        .iter()
+        .any(|s| s.name == "MAR MEDITERRANEO"));
+    assert!(WORLD_SEA_LABELS.iter().any(|s| s.name == "MAR ADRIATICO"));
+    assert!(WORLD_SEA_LABELS.iter().all(|s| {
+        s.lat.is_finite()
+            && (-85.0..=85.0).contains(&s.lat)
+            && s.lon.is_finite()
+            && (-180.0..=180.0).contains(&s.lon)
+            && s.span_deg > 1.0
+    }));
+
+    assert!(city_label_font(12.0, true) >= 12.5);
+    assert!(city_label_font(12.0, false) >= 11.5);
+    assert!(city_label_font(12.0, true) > city_label_font(12.0, false));
+
+    let (small_f, small_s) = country_label_style("ITALIA", 11.0, 75.0);
+    let (wide_f, wide_s) = country_label_style("RUSSIA", 11.0, 420.0);
+    assert!(wide_f >= small_f);
+    assert!(wide_s >= small_s);
+
+    let ctx = egui::Context::default();
+    // Simulate Frame 1 when `apply_theme` runs *inside* `run_ui` (after
+    // `begin_pass()`): custom font families are not bound until Frame 2 and
+    // must fall back safely without panicking.
+    for frame in 0..2 {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::theme::apply_theme(ui.ctx());
+            if frame == 1 {
+                assert_eq!(
+                    crate::theme::font_carto_country(ui.ctx(), 16.0).family,
+                    egui::FontFamily::Name(crate::theme::FONT_FAMILY_CARTO_COUNTRY.into())
+                );
+                assert_eq!(
+                    crate::theme::font_carto_sea(ui.ctx(), 14.0).family,
+                    egui::FontFamily::Name(crate::theme::FONT_FAMILY_CARTO_SEA.into())
+                );
+                assert_eq!(
+                    crate::theme::font_carto_city(ui.ctx(), 12.0).family,
+                    egui::FontFamily::Name(crate::theme::FONT_FAMILY_CARTO_CITY.into())
+                );
+            }
+            let painter = ui.painter();
+            paint_nation_label_hoi4(
+                painter,
+                "ITALIA",
+                egui::pos2(240.0, 200.0),
+                18.0,
+                4.0,
+                0.62,
+                0.9,
+                true,
+            );
+            paint_city_marker(
+                painter,
+                &crate::cities::CityAnchor {
+                    iso_num: "380".into(),
+                    name: "Roma".into(),
+                    lat: 41.9,
+                    lon: 12.5,
+                    is_capital: true,
+                    tier: 1,
+                },
+                egui::pos2(240.0, 220.0),
+                13.5,
+                0.95,
+            );
+            paint_city_marker(
+                painter,
+                &crate::cities::CityAnchor {
+                    iso_num: "380".into(),
+                    name: "Milano".into(),
+                    lat: 45.46,
+                    lon: 9.19,
+                    is_capital: false,
+                    tier: 1,
+                },
+                egui::pos2(220.0, 175.0),
+                12.0,
+                0.95,
+            );
+        });
+        output.textures_delta.clear();
+    }
+}
+
+#[test]
+fn hud_beginner_guides_and_regional_energy_slots_work() {
+    for kpi in HudKpi::ALL {
+        let (title, body, tip) = kpi.beginner_guide();
+        assert!(!title.is_empty() && !body.is_empty() && !tip.is_empty());
+    }
+    let mut snapshot = crate::economy::opening_snapshot("380", true);
+    let base = crate::economy::base_region_slots("Lombardia", 2.8);
+    assert!((1..=8).contains(&base));
+    let before = snapshot
+        .nations
+        .iter()
+        .find(|n| n.iso_num == "380")
+        .unwrap()
+        .region_max_slots("Lombardia", base);
+    let msg =
+        crate::economy::expand_player_region_slot(&mut snapshot.nations, "Lombardia", base, true)
+            .expect("expand slot");
+    assert!(msg.contains("Lombardia"));
+    let after = snapshot
+        .nations
+        .iter()
+        .find(|n| n.iso_num == "380")
+        .unwrap()
+        .region_max_slots("Lombardia", base);
+    assert_eq!(after, (before + 1).min(crate::economy::MAX_REGION_SLOTS));
 }

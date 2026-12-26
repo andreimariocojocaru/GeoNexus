@@ -199,16 +199,88 @@ pub(crate) fn energy_stat_tile(
 ) {
     egui::Frame::new()
         .fill(crate::theme::ROW_DARK_BG)
+        .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE))
         .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_MD))
-        .inner_margin(egui::Margin::symmetric(9, 7))
+        .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.label(
-                egui::RichText::new(label)
-                    .size(10.5)
+                egui::RichText::new(label.to_uppercase())
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 11.0))
                     .color(crate::theme::TEXT_MUTED),
             );
-            ui.label(egui::RichText::new(value).size(14.0).strong().color(color));
+            ui.label(
+                egui::RichText::new(value)
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 17.0))
+                    .color(color),
+            );
         });
+}
+
+#[derive(Clone, Debug)]
+struct RegionEnergySlot {
+    name: String,
+    lat: f32,
+    lon: f32,
+    base_slots: u8,
+    max_slots: u8,
+    used_slots: usize,
+}
+
+fn player_energy_regions(
+    economy: &NationEconomy,
+    province_index: Option<&crate::map::ProvinceIndex>,
+) -> Vec<RegionEnergySlot> {
+    let mut regions = Vec::new();
+    if let (Some(idx), Some(iso2)) = (
+        province_index,
+        crate::cities::iso_num_to_iso2(&economy.iso_num),
+    ) {
+        let mut seen = std::collections::HashSet::new();
+        for p in &idx.provinces {
+            if !p.iso2.eq_ignore_ascii_case(iso2) {
+                continue;
+            }
+            let trimmed = p.name.trim();
+            if trimmed.is_empty() || !seen.insert(trimmed.to_lowercase()) {
+                continue;
+            }
+            let (_, lat, lon, area) = crate::map::province_anchor(p);
+            let base = crate::economy::base_region_slots(trimmed, area);
+            let max_slots = economy.region_max_slots(trimmed, base);
+            let used_slots = economy.region_used_slots(trimmed);
+            regions.push(RegionEnergySlot {
+                name: trimmed.to_string(),
+                lat,
+                lon,
+                base_slots: base,
+                max_slots,
+                used_slots,
+            });
+        }
+    }
+    regions.sort_by(|a, b| {
+        b.max_slots
+            .cmp(&a.max_slots)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    regions.truncate(24);
+    if regions.is_empty() {
+        let fallback_name = if economy.capital.is_empty() {
+            "Distretto Centrale".to_string()
+        } else {
+            format!("Regione {}", economy.capital)
+        };
+        let base = 5;
+        regions.push(RegionEnergySlot {
+            max_slots: economy.region_max_slots(&fallback_name, base),
+            used_slots: economy.region_used_slots(&fallback_name),
+            name: fallback_name,
+            lat: economy.lat as f32,
+            lon: economy.lon as f32,
+            base_slots: base,
+        });
+    }
+    regions
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -221,6 +293,7 @@ pub(crate) fn draw_tab_energy(
     economies: &mut Query<(&Nation, &mut NationEconomy)>,
     notice: &mut SaveNotice,
     placement: &mut PlantPlacementState,
+    province_index: Option<&crate::map::ProvinceIndex>,
     overlay: &mut UiOverlayState,
     sfx: &mut SfxRequests,
 ) {
@@ -437,8 +510,161 @@ pub(crate) fn draw_tab_energy(
         return;
     };
     let nuclear_locked = player_iso() == "380" && !player.has_law("nuclear_revival");
+    let regions = player_energy_regions(&player, province_index);
+    let selected_region_name = placement
+        .selected_region
+        .clone()
+        .filter(|r| regions.iter().any(|reg| reg.name == *r))
+        .unwrap_or_else(|| regions[0].name.clone());
+    placement.selected_region = Some(selected_region_name.clone());
+    let active_region = regions
+        .iter()
+        .find(|r| r.name == selected_region_name)
+        .cloned()
+        .unwrap_or_else(|| regions[0].clone());
+
+    let mut expand_request: Option<(String, u8)> = None;
+    // Regional building slots panel (1..=10 slots per region + grid expansion).
+    egui::Frame::new()
+        .fill(crate::theme::BG_CARD)
+        .stroke(egui::Stroke::new(1.2, crate::theme::BORDER_STRONG))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("REGIONE DI COSTRUZIONE & SLOT ENERGETICI")
+                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
+                        .color(crate::theme::ACCENT_BRASS),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let full = active_region.used_slots >= active_region.max_slots as usize;
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} / {} slot (max {})",
+                            active_region.used_slots,
+                            active_region.max_slots,
+                            crate::economy::MAX_REGION_SLOTS
+                        ))
+                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
+                        .color(if full {
+                            crate::theme::TEXT_DANGER
+                        } else {
+                            crate::theme::TEXT_OK
+                        }),
+                    );
+                });
+            });
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("energy_region_picker")
+                    .selected_text(format!(
+                        "{} ({}/{})",
+                        active_region.name, active_region.used_slots, active_region.max_slots
+                    ))
+                    .width(235.0)
+                    .show_ui(ui, |ui| {
+                        for reg in &regions {
+                            let label = format!(
+                                "{} — {}/{} slot",
+                                reg.name, reg.used_slots, reg.max_slots
+                            );
+                            if ui
+                                .selectable_label(reg.name == active_region.name, label)
+                                .clicked()
+                            {
+                                sfx.play(SfxKind::UiClick);
+                                placement.selected_region = Some(reg.name.clone());
+                            }
+                        }
+                    });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can_expand = active_region.max_slots < crate::economy::MAX_REGION_SLOTS
+                        && player.political_capital >= crate::economy::REGION_EXPAND_COST_CP
+                        && player.treasury_b > -30.0;
+                    let expand_label = if active_region.max_slots >= crate::economy::MAX_REGION_SLOTS
+                    {
+                        "Max 10 Slot".to_string()
+                    } else {
+                        format!(
+                            "+1 Slot (${:.1}B · {:.0} CP)",
+                            crate::economy::REGION_EXPAND_COST_B,
+                            crate::economy::REGION_EXPAND_COST_CP
+                        )
+                    };
+                    if theme::button_enabled(
+                        ui,
+                        &expand_label,
+                        ButtonVariant::Secondary,
+                        ButtonSize::Small,
+                        can_expand,
+                    )
+                    .on_hover_text(format!(
+                        "Potenzia sottostazioni ed elettrodotti in {} per sbloccare un nuovo slot centrale (fino a {} slot)",
+                        active_region.name,
+                        crate::economy::MAX_REGION_SLOTS
+                    ))
+                    .clicked()
+                        && can_expand
+                    {
+                        expand_request = Some((active_region.name.clone(), active_region.base_slots));
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            // Visual 10-slot regional capacity bar (used = amber/emerald, free = steel, locked = dim).
+            let bar_w = ui.available_width().max(120.0);
+            let (pips_rect, _) =
+                ui.allocate_exact_size(egui::vec2(bar_w, 12.0), egui::Sense::hover());
+            let gap = 4.0;
+            let total_slots = usize::from(crate::economy::MAX_REGION_SLOTS);
+            let pip_w = ((bar_w - gap * (total_slots - 1) as f32) / total_slots as f32).max(8.0);
+            for slot_i in 0..total_slots {
+                let x = pips_rect.left() + slot_i as f32 * (pip_w + gap);
+                let pip = egui::Rect::from_min_size(
+                    egui::pos2(x, pips_rect.top()),
+                    egui::vec2(pip_w, pips_rect.height()),
+                );
+                let (fill, stroke) = if slot_i < active_region.used_slots {
+                    (crate::theme::ACCENT_BRASS, crate::theme::SELECTED_TEXT)
+                } else if slot_i < active_region.max_slots as usize {
+                    (
+                        egui::Color32::from_rgba_unmultiplied(92, 134, 174, 85),
+                        crate::theme::ACCENT_STEEL,
+                    )
+                } else {
+                    (
+                        egui::Color32::from_rgba_unmultiplied(30, 38, 48, 120),
+                        crate::theme::BORDER_SUBTLE,
+                    )
+                };
+                ui.painter().rect(
+                    pip,
+                    egui::CornerRadius::same(3),
+                    fill,
+                    egui::Stroke::new(1.0, stroke),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            ui.add_space(3.0);
+            ui.label(
+                egui::RichText::new(
+                    "Ogni regione ha da 1 a 10 slot centrali. Scegli la regione qui sopra oppure clicca \"Su Mappa\" per posizionare l'impianto direttamente sul territorio.",
+                )
+                .size(12.0)
+                .color(crate::theme::TEXT_SECONDARY),
+            );
+        });
+    if let Some((reg_name, base_s)) = expand_request {
+        sfx.play(SfxKind::UiClick);
+        notice.message = run_expand_region_slot(&world.5, economies, &reg_name, base_s);
+    }
+    ui.add_space(6.0);
+
+    let region_full = active_region.used_slots >= active_region.max_slots as usize;
     let mut start_placement: Option<&'static str> = None;
-    let mut auto_build_kind: Option<&'static str> = None;
+    let mut region_build_kind: Option<&'static str> = None;
     egui::Frame::new()
         .fill(crate::theme::BG_CARD)
         .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE))
@@ -446,23 +672,21 @@ pub(crate) fn draw_tab_energy(
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.label(
-                egui::RichText::new("Costruisci Nuove Centrali (Scegli il Sito su Mappa o Globo)")
-                    .size(12.0)
-                    .strong()
-                    .color(crate::theme::TEXT_PRIMARY),
+                egui::RichText::new(format!(
+                    "COSTRUISCI IN {} ({}/{} SLOT)",
+                    active_region.name.to_uppercase(),
+                    active_region.used_slots,
+                    active_region.max_slots
+                ))
+                .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
+                .color(crate::theme::TEXT_PRIMARY),
             );
-            ui.label(
-                egui::RichText::new(
-                    "Clicca \"Posiziona\" per scegliere esattamente dove costruire l'impianto sul territorio nazionale, oppure \"Auto\" per un sito automatico su terraferma.",
-                )
-                .size(10.5)
-                .color(crate::theme::TEXT_MUTED),
-            );
-            ui.add_space(4.0);
+            ui.add_space(5.0);
             for option in &PLANT_BUILD_OPTIONS {
                 let locked = option.kind == "nuclear" && nuclear_locked;
                 let treasury_blocked = player.treasury_b <= -30.0;
-                let enabled = !locked && !treasury_blocked;
+                let enabled_map = !locked && !treasury_blocked;
+                let enabled_region = enabled_map && !region_full;
                 let is_placing = placement.pending_kind == Some(option.kind);
                 let border = if is_placing {
                     crate::theme::ACCENT_BRASS
@@ -475,113 +699,99 @@ pub(crate) fn draw_tab_energy(
                     .fill(crate::theme::ROW_DARK_BG)
                     .stroke(egui::Stroke::new(1.0, border))
                     .corner_radius(egui::CornerRadius::same(10))
-                    .inner_margin(egui::Margin::symmetric(11, 9))
+                    .inner_margin(egui::Margin::symmetric(12, 10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let (dot_rect, _) = ui.allocate_exact_size(
-                                egui::vec2(9.0, 9.0),
+                                egui::vec2(10.0, 10.0),
                                 egui::Sense::hover(),
                             );
                             ui.painter().circle_filled(
                                 dot_rect.center(),
-                                4.5,
+                                5.0,
                                 parse_hex_color(option.color, crate::theme::ACCENT_BRASS),
                             );
                             ui.label(
                                 egui::RichText::new(option.name)
-                                    .size(12.5)
-                                    .strong()
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 14.0))
                                     .color(crate::theme::TEXT_PRIMARY),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    let reason = if locked || treasury_blocked {
-                                        if locked {
-                                            "Approva prima la legge sul nucleare (Piano Nucleare SMR)"
-                                        } else {
-                                            "Cassa oltre il limite di debito (-30 mld $)"
-                                        }
-                                    } else {
-                                        ""
-                                    };
-                                    let auto_btn = theme::button_enabled(
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let map_btn = theme::button_enabled(
                                         ui,
-                                        "Auto",
+                                        "Su Mappa",
                                         ButtonVariant::Secondary,
                                         ButtonSize::Small,
-                                        enabled,
+                                        enabled_map,
                                     )
-                                    .on_hover_text(if reason.is_empty() {
-                                        "Costruisci subito in un sito automatico su terraferma".to_string()
-                                    } else {
-                                        format!("Bloccato: {reason}")
-                                    });
-                                    if auto_btn.clicked() && enabled {
-                                        auto_build_kind = Some(option.kind);
+                                    .on_hover_text(
+                                        "Scegli il punto esatto sulla Mappa o sul Globo (rileva automaticamente la regione)",
+                                    );
+                                    if map_btn.clicked() && enabled_map {
+                                        start_placement = Some(option.kind);
                                     }
-                                    let place_btn = theme::button_enabled(
+                                    let reg_btn = theme::button_enabled(
                                         ui,
-                                        "Posiziona",
+                                        "Costruisci",
                                         ButtonVariant::Primary,
                                         ButtonSize::Small,
-                                        enabled,
-                                    );
-                                    let place_btn = if reason.is_empty() {
-                                        place_btn.on_hover_text(format!(
-                                            "Scegli il sito sulla mappa per {} · {:.1} GW · costo {} · cantiere {}g\n{}",
+                                        enabled_region,
+                                    )
+                                    .on_hover_text(if region_full {
+                                        format!(
+                                            "{} ha esaurito gli slot ({}/{}): clicca '+1 Slot' oppure cambia regione",
+                                            active_region.name,
+                                            active_region.used_slots,
+                                            active_region.max_slots
+                                        )
+                                    } else {
+                                        format!(
+                                            "Costruisci {} in {} · +{:.1} GW · {} · cantiere {}g\n{}",
                                             option.name,
+                                            active_region.name,
                                             option.capacity_gw,
                                             format_billions(option.cost_b),
                                             option.build_days,
                                             option.description
-                                        ))
-                                    } else {
-                                        place_btn.on_hover_text(format!(
-                                            "Bloccato: {reason}\n{}",
-                                            option.description
-                                        ))
-                                    };
-                                    if place_btn.clicked() && enabled {
-                                        start_placement = Some(option.kind);
+                                        )
+                                    });
+                                    if reg_btn.clicked() && enabled_region {
+                                        region_build_kind = Some(option.kind);
                                     }
                                 },
                             );
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                egui::RichText::new(format!(
-                                    "+{:.1} GW",
-                                    option.capacity_gw
-                                ))
-                                .size(11.0)
-                                .strong()
-                                .color(crate::theme::TEXT_OK),
+                                egui::RichText::new(format!("+{:.1} GW", option.capacity_gw))
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
+                                    .color(crate::theme::TEXT_OK),
                             );
                             ui.label(
                                 egui::RichText::new(format!(
                                     "Costo: {}",
                                     format_billions(option.cost_b)
                                 ))
-                                .size(11.0)
+                                .size(12.5)
                                 .color(crate::theme::TEXT_SECONDARY),
                             );
                             ui.label(
                                 egui::RichText::new(format!("Cantiere: {}g", option.build_days))
-                                    .size(11.0)
+                                    .size(12.5)
                                     .color(crate::theme::TEXT_SECONDARY),
                             );
                             ui.label(
                                 egui::RichText::new(format!("CO2: {:.2}/GW", option.co2_per_gw))
-                                    .size(11.0)
-                                    .color(crate::theme::TEXT_SECONDARY),
+                                    .size(12.0)
+                                    .color(crate::theme::TEXT_MUTED),
                             );
                             if option.needs_fuel {
                                 ui.label(
                                     egui::RichText::new("Fossile")
-                                        .size(10.5)
-                                        .strong()
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 11.5))
                                         .color(crate::theme::TEXT_WARN),
                                 );
                             }
@@ -591,14 +801,14 @@ pub(crate) fn draw_tab_energy(
                                 crate::icons::icon(
                                     ui,
                                     Icon::AlertTriangle,
-                                    11.0,
+                                    13.0,
                                     crate::theme::TEXT_WARN,
                                 );
                                 ui.label(
                                     egui::RichText::new(
                                         "Approva prima il \"Piano Nucleare SMR\" in Parlamento!",
                                     )
-                                    .size(11.0)
+                                    .size(12.5)
                                     .color(crate::theme::TEXT_WARN),
                                 );
                             });
@@ -612,14 +822,24 @@ pub(crate) fn draw_tab_energy(
         placement.pending_kind = Some(kind);
         overlay.drawer_open = false;
         notice.message =
-            "Modalità posizionamento attiva: clicca sulla terraferma nazionale per costruire l'impianto."
+            "Modalità posizionamento attiva: clicca sulla regione desiderata sulla mappa o sul globo."
                 .into();
     }
-    if let Some(kind) = auto_build_kind {
+    if let Some(kind) = region_build_kind {
         sfx.play(SfxKind::UiClick);
         placement.pending_kind = None;
-        notice.message = run_plant(
-            &world.0, &world.2, &world.4, &world.5, clock, economies, kind,
+        notice.message = run_plant_in_region(
+            &world.0,
+            &world.2,
+            &world.4,
+            &world.5,
+            clock,
+            economies,
+            kind,
+            Some(active_region.name.clone()),
+            Some(active_region.max_slots),
+            Some(active_region.lat),
+            Some(active_region.lon),
         );
     }
     ui.add_space(6.0);
@@ -668,10 +888,13 @@ pub(crate) fn draw_tab_energy(
                                 plant_kind_color(&info.kind),
                             );
                             ui.vertical(|ui| {
+                                let title_line = match economy.plant_region(info.index) {
+                                    Some(reg) => format!("{} · {}", info.label, reg),
+                                    None => info.label.clone(),
+                                };
                                 ui.label(
-                                    egui::RichText::new(&info.label)
-                                        .size(12.0)
-                                        .strong()
+                                    egui::RichText::new(title_line)
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
                                         .color(crate::theme::TEXT_PRIMARY),
                                 );
                                 let status = if info.build_days_left.is_some() {
@@ -681,7 +904,7 @@ pub(crate) fn draw_tab_energy(
                                 };
                                 ui.label(
                                     egui::RichText::new(status)
-                                        .size(10.5)
+                                        .size(12.0)
                                         .color(crate::theme::TEXT_MUTED),
                                 );
                             });

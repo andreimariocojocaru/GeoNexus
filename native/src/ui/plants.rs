@@ -12,6 +12,7 @@ use crate::picking::cursor_world_to_lon_lat;
 #[derive(Resource, Default, Clone, Debug)]
 pub struct PlantPlacementState {
     pub pending_kind: Option<&'static str>,
+    pub selected_region: Option<String>,
 }
 
 /// Exact inverse of `countries::lat_lon_to_vec3` for points on the sphere.
@@ -341,6 +342,7 @@ pub(crate) fn draw_plant_placement_overlay(
     view: MapView,
     cameras: &Query<(&Camera, &GlobalTransform)>,
     land_index: Option<&CountryLandIndex>,
+    province_index: Option<&crate::map::ProvinceIndex>,
     placement: &mut PlantPlacementState,
     clock: &GameClock,
     world: &mut WorldResources,
@@ -475,35 +477,55 @@ pub(crate) fn draw_plant_placement_overlay(
             .is_none_or(|idx| idx.contains_point(player_iso(), f64::from(lon), f64::from(lat)))
     });
 
+    // Resolve the real region under the cursor and its regional energy slot usage.
+    let hovered_region: Option<(String, usize, u8)> =
+        hit.filter(|_| valid_land).and_then(|(lat, lon)| {
+            let idx = province_index?;
+            let (_, prov) =
+                crate::map::find_province_with_index(idx, f64::from(lon), f64::from(lat))?;
+            let (_, _, _, area) = crate::map::province_anchor(prov);
+            let base = crate::economy::base_region_slots(&prov.name, area);
+            let econ = player_nation(economies)?;
+            let max_s = econ.region_max_slots(&prov.name, base);
+            let used = econ.region_used_slots(&prov.name);
+            Some((prov.name.clone(), used, max_s))
+        });
+    let region_has_slot = hovered_region
+        .as_ref()
+        .is_none_or(|(_, used, max_s)| *used < *max_s as usize);
+    let can_place_here = valid_land && region_has_slot;
+
     // Live placement cursor preview + green/red status ring.
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Tooltip,
         egui::Id::new("plant-placement-preview"),
     ));
-    let ring_color = if valid_land {
+    let ring_color = if can_place_here {
         theme::ACCENT_EMERALD
     } else {
         theme::ACCENT_CRIMSON
     };
-    painter.circle_stroke(pointer, 15.0, egui::Stroke::new(2.0, ring_color));
-    paint_plant_badge(&painter, pointer, 9.0, kind, false, true);
-    let hint_text = if valid_land {
-        "Clicca per costruire qui"
+    painter.circle_stroke(pointer, 16.0, egui::Stroke::new(2.2, ring_color));
+    paint_plant_badge(&painter, pointer, 9.5, kind, false, true);
+    let hint_text = if !valid_land {
+        "Fuori dalla terraferma nazionale".to_string()
+    } else if let Some((ref rname, used, max_s)) = hovered_region {
+        if used >= max_s as usize {
+            format!("{rname} PIENA ({used}/{max_s} slot)")
+        } else {
+            format!("{rname} ({used}/{max_s} slot) · Clicca per costruire")
+        }
     } else {
-        "Fuori dalla terraferma nazionale"
+        "Clicca per costruire qui".to_string()
     };
-    let label_pos = pointer + egui::vec2(0.0, 22.0);
-    let galley = painter.layout_no_wrap(
-        hint_text.to_string(),
-        egui::FontId::proportional(10.5),
-        ring_color,
-    );
-    let pill = egui::Rect::from_center_size(label_pos, galley.size() + egui::vec2(12.0, 5.0));
+    let label_pos = pointer + egui::vec2(0.0, 24.0);
+    let galley = painter.layout_no_wrap(hint_text, theme::font_ui_bold(ctx, 12.0), ring_color);
+    let pill = egui::Rect::from_center_size(label_pos, galley.size() + egui::vec2(14.0, 6.0));
     painter.rect(
         pill,
-        egui::CornerRadius::same(4),
-        egui::Color32::from_rgba_unmultiplied(12, 16, 22, 232),
-        egui::Stroke::new(1.0, ring_color),
+        egui::CornerRadius::same(5),
+        egui::Color32::from_rgba_unmultiplied(12, 16, 22, 238),
+        egui::Stroke::new(1.2, ring_color),
         egui::StrokeKind::Inside,
     );
     painter.galley(pill.center() - galley.size() * 0.5, galley, ring_color);
@@ -512,9 +534,16 @@ pub(crate) fn draw_plant_placement_overlay(
     let primary_clicked = ctx.input(|i| i.pointer.primary_clicked());
     if primary_clicked {
         if let Some((lat, lon)) = hit {
-            if valid_land {
+            if can_place_here {
                 sfx.play(SfxKind::UiClick);
-                notice.message = run_plant_at(
+                let (reg_name, reg_max) = match hovered_region {
+                    Some((r, _, max_s)) => (Some(r), Some(max_s)),
+                    None => (None, None),
+                };
+                if let Some(ref r) = reg_name {
+                    placement.selected_region = Some(r.clone());
+                }
+                notice.message = run_plant_in_region(
                     &world.0,
                     &world.2,
                     &world.4,
@@ -522,6 +551,8 @@ pub(crate) fn draw_plant_placement_overlay(
                     clock,
                     economies,
                     kind_key,
+                    reg_name,
+                    reg_max,
                     Some(lat),
                     Some(lon),
                 );
@@ -529,9 +560,13 @@ pub(crate) fn draw_plant_placement_overlay(
                 overlay.drawer_open = true;
             } else {
                 sfx.play(SfxKind::Alert);
-                notice.message =
+                notice.message = if !valid_land {
                     "Sito non valido: scegli un punto sulla terraferma del tuo territorio nazionale."
-                        .into();
+                        .into()
+                } else {
+                    "Regione piena: scegli un'altra regione o espandi gli slot nel pannello Energia."
+                        .into()
+                };
             }
         }
     }

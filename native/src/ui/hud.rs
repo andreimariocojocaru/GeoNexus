@@ -35,16 +35,16 @@ pub(crate) fn draw_hud_nation_chip(
         )
     };
     let title_color = crate::theme::TEXT_PRIMARY;
-    let name = truncate_galley(ui, &economy.name, 13.5, title_color, 150.0);
-    let role_galley = truncate_galley(ui, &role, 9.5, role_color, 150.0);
-    let pad_x = 9.0;
-    let pad_y = 4.0;
-    let flag_h = 20.0;
+    let name = truncate_galley(ui, &economy.name, 16.0, title_color, 165.0);
+    let role_galley = truncate_galley(ui, &role, 11.5, role_color, 165.0);
+    let pad_x = 10.0;
+    let pad_y = 6.0;
+    let flag_h = 26.0;
     let flag_w = flag_h * 1.5;
-    let flag_gap = 8.0;
+    let flag_gap = 9.0;
     let content_w = name.size().x.max(role_galley.size().x);
     let width = flag_w + flag_gap + content_w + pad_x * 2.0;
-    let height = (name.size().y + 1.0 + role_galley.size().y).max(flag_h) + pad_y * 2.0;
+    let height = (name.size().y + 2.0 + role_galley.size().y).max(flag_h) + pad_y * 2.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
     let hovered = response.hovered() || response.has_focus();
     let (fill, border) = if hovered {
@@ -135,59 +135,107 @@ pub(crate) fn hud_chip_palette(state: HudChipState) -> (egui::Color32, egui::Col
     }
 }
 
-/// Clickable HUD KPI chip (web `.hud-kpi-chip.clickable`), state ring + hover
-/// highlight; the breakdown popover is drawn separately for the hovered chip.
+/// Clickable HUD KPI chip with bold geometric typography and an inline `?`
+/// beginner-guide badge. Returns `(chip_response, help_clicked)`.
 pub(crate) fn draw_hud_kpi_chip(
     ui: &mut egui::Ui,
     kpi: HudKpi,
     economy: &NationEconomy,
     inspected: bool,
-) -> egui::Response {
+    guide_open: bool,
+) -> (egui::Response, bool) {
     let state = hud_chip_state(kpi, economy);
     let (main, extra) = hud_kpi_content(kpi, economy);
     let label_galley = ui.painter().layout_no_wrap(
         kpi.label().to_string(),
-        egui::FontId::proportional(9.5),
-        crate::theme::TEXT_MUTED,
+        crate::theme::font_ui_bold(ui.ctx(), 11.0),
+        crate::theme::TEXT_SECONDARY,
     );
     let main_galley = ui.painter().layout_no_wrap(
         main,
-        egui::FontId::proportional(13.5),
+        crate::theme::font_ui_bold(ui.ctx(), 16.5),
         crate::theme::TEXT_PRIMARY,
     );
     let extra_galley = extra.map(|(text, color)| {
         ui.painter()
-            .layout_no_wrap(text, egui::FontId::proportional(10.5), color)
+            .layout_no_wrap(text, crate::theme::font_ui_bold(ui.ctx(), 12.5), color)
     });
     let value_w = main_galley.size().x
         + extra_galley
             .as_ref()
-            .map_or(0.0, |galley| 4.0 + galley.size().x);
-    let pad_x = 10.0;
-    let pad_y = 4.0;
-    let width = label_galley.size().x.max(value_w) + pad_x * 2.0;
-    let width = width.max(82.0);
-    let height = label_galley.size().y + 1.0 + main_galley.size().y + pad_y * 2.0;
+            .map_or(0.0, |galley| 5.0 + galley.size().x);
+    let help_d = 16.0;
+    let top_row_w = label_galley.size().x + 6.0 + help_d;
+    let pad_x = 11.0;
+    let pad_y = 5.0;
+    let width = top_row_w.max(value_w) + pad_x * 2.0;
+    let width = width.max(104.0);
+    let height = label_galley.size().y.max(help_d) + 2.0 + main_galley.size().y + pad_y * 2.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let help_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.right() - pad_x - help_d, rect.top() + pad_y),
+        egui::vec2(help_d, help_d),
+    );
+    let help_resp = ui
+        .interact(
+            help_rect.expand(3.0),
+            ui.id().with(("hud_kpi_help", kpi.label())),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::Help)
+        .on_hover_text(format!("Cos'è {}? Clicca per la guida", kpi.label()));
+
     let (mut fill, mut border) = hud_chip_palette(state);
-    if response.hovered() || inspected {
+    if response.hovered() || inspected || guide_open {
         fill = crate::theme::BG_CARD_HOVER;
-        border = crate::theme::BORDER_STRONG;
+        border = crate::theme::ACCENT_BRASS;
     }
     let painter = ui.painter();
     painter.rect(
         rect,
-        egui::CornerRadius::same(crate::theme::RADIUS_SM),
+        egui::CornerRadius::same(crate::theme::RADIUS_MD),
         fill,
-        egui::Stroke::new(1.0, border),
+        egui::Stroke::new(1.2, border),
         egui::StrokeKind::Inside,
     );
     painter.galley(
-        egui::pos2(rect.left() + pad_x, rect.top() + pad_y),
+        egui::pos2(rect.left() + pad_x, rect.top() + pad_y + 1.0),
         label_galley.clone(),
-        crate::theme::TEXT_MUTED,
+        crate::theme::TEXT_SECONDARY,
     );
-    let value_y = rect.top() + pad_y + label_galley.size().y + 1.0;
+
+    // Crisp clickable `?` badge for beginners.
+    let help_hot = help_resp.hovered() || guide_open;
+    painter.circle(
+        help_rect.center(),
+        help_d * 0.5,
+        if help_hot {
+            crate::theme::ACCENT_BRASS
+        } else {
+            egui::Color32::from_rgba_unmultiplied(200, 174, 116, 42)
+        },
+        egui::Stroke::new(
+            1.0,
+            if help_hot {
+                crate::theme::SELECTED_TEXT
+            } else {
+                crate::theme::BORDER_STRONG
+            },
+        ),
+    );
+    painter.text(
+        help_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "?",
+        crate::theme::font_ui_bold(ui.ctx(), 10.5),
+        if help_hot {
+            egui::Color32::from_rgb(18, 22, 28)
+        } else {
+            crate::theme::ACCENT_BRASS
+        },
+    );
+
+    let value_y = rect.top() + pad_y + label_galley.size().y.max(help_d) + 2.0;
     painter.galley(
         egui::pos2(rect.left() + pad_x, value_y),
         main_galley.clone(),
@@ -196,12 +244,96 @@ pub(crate) fn draw_hud_kpi_chip(
     if let Some(extra_galley) = extra_galley {
         let extra_y = value_y + (main_galley.size().y - extra_galley.size().y) * 0.5;
         painter.galley(
-            egui::pos2(rect.left() + pad_x + main_galley.size().x + 4.0, extra_y),
+            egui::pos2(rect.left() + pad_x + main_galley.size().x + 5.0, extra_y),
             extra_galley,
             crate::theme::TEXT_SECONDARY,
         );
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let help_clicked = help_resp.clicked();
+    (
+        response.on_hover_cursor(egui::CursorIcon::PointingHand),
+        help_clicked,
+    )
+}
+
+/// Interactive beginner guide popover opened by clicking `?` on a top HUD KPI.
+/// Returns `true` when the user closes it.
+pub(crate) fn draw_hud_kpi_guide_card(
+    ctx: &egui::Context,
+    kpi: HudKpi,
+    anchor: egui::Rect,
+    screen: egui::Rect,
+) -> (egui::Rect, bool) {
+    const WIDTH: f32 = 360.0;
+    let (title, body, tip) = kpi.beginner_guide();
+    let x = (anchor.center().x - WIDTH * 0.5).clamp(
+        screen.left() + 10.0,
+        (screen.right() - 10.0 - WIDTH).max(screen.left() + 10.0),
+    );
+    let y = anchor.bottom() + 8.0;
+    let mut close = false;
+    let resp = egui::Area::new(egui::Id::new("hud-kpi-guide-card"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(x, y))
+        .default_width(WIDTH)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(crate::theme::BG_POPOVER)
+                .stroke(egui::Stroke::new(1.5, crate::theme::ACCENT_BRASS))
+                .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_LG))
+                .inner_margin(egui::Margin::symmetric(16, 14))
+                .shadow(crate::theme::shadow_glass())
+                .show(ui, |ui| {
+                    ui.set_width(WIDTH - 32.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(title)
+                                .font(crate::theme::font_ui_bold(ui.ctx(), 15.0))
+                                .color(crate::theme::ACCENT_BRASS),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::theme::icon_button(
+                                ui,
+                                Icon::Close,
+                                ButtonVariant::Ghost,
+                                ButtonSize::Small,
+                                Some("Chiudi guida"),
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(body)
+                                .size(13.5)
+                                .color(crate::theme::TEXT_PRIMARY),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    egui::Frame::new()
+                        .fill(crate::theme::BRASS_SOFT)
+                        .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_STRONG))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(tip)
+                                        .size(12.5)
+                                        .color(crate::theme::SELECTED_TEXT),
+                                )
+                                .wrap(),
+                            );
+                        });
+                });
+        });
+    (resp.response.rect, close)
 }
 
 /// HUD date + hour box `.hud-date-box`: `01 Gen 2026 · 14:00`, amber paused state + IN PAUSA pill.
@@ -217,7 +349,7 @@ pub(crate) fn draw_hud_date_box(
     let hour_text = format!("{clamped_hour:02}:00");
     let date_galley = ui.painter().layout_no_wrap(
         date_text,
-        egui::FontId::proportional(12.5),
+        crate::theme::font_ui_bold(ui.ctx(), 13.5),
         crate::theme::TEXT_PRIMARY,
     );
     let hour_color = if paused {
@@ -227,10 +359,10 @@ pub(crate) fn draw_hud_date_box(
     };
     let hour_galley =
         ui.painter()
-            .layout_no_wrap(hour_text.clone(), egui::FontId::monospace(12.0), hour_color);
+            .layout_no_wrap(hour_text.clone(), egui::FontId::monospace(13.0), hour_color);
     let pill_galley = ui.painter().layout_no_wrap(
         "IN PAUSA".to_string(),
-        egui::FontId::proportional(9.0),
+        crate::theme::font_ui_bold(ui.ctx(), 10.0),
         crate::theme::HUD_PAUSE_PILL_TEXT,
     );
     let pill_size = egui::vec2(pill_galley.size().x + 10.0, pill_galley.size().y + 2.0);
@@ -337,7 +469,7 @@ pub(crate) fn speed_button(
     style: SpeedButtonStyle,
     tooltip: &str,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(28.0, 26.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(31.0, 30.0), egui::Sense::click());
     let hovered = response.hovered() || response.has_focus();
     let pressed = response.is_pointer_button_down_on();
     let (fill, content_color, border) = match style {
@@ -406,7 +538,7 @@ pub(crate) fn speed_button(
             rect.center(),
             egui::Align2::CENTER_CENTER,
             text,
-            egui::FontId::proportional(11.0),
+            crate::theme::font_ui_bold(ui.ctx(), 12.5),
             content_color,
         );
     }
@@ -506,16 +638,16 @@ pub(crate) fn draw_hud_kpi_popover(
     breakdown: &KpiBreakdown,
     screen: egui::Rect,
 ) -> egui::Rect {
-    const WIDTH: f32 = 268.0;
+    const WIDTH: f32 = 316.0;
     let x = (anchor.center().x - WIDTH * 0.5).clamp(
         screen.left() + 8.0,
         (screen.right() - 8.0 - WIDTH).max(screen.left() + 8.0),
     );
     let y = anchor.bottom() + 7.0;
     let title_color = parse_hex_color("#e5cf99", crate::theme::ACCENT_BRASS);
-    let subtitle_color = parse_hex_color("#9ea8b3", crate::theme::TEXT_MUTED);
-    let label_color = parse_hex_color("#cfd7df", crate::theme::TEXT_PRIMARY);
-    let foot_color = parse_hex_color("#7d8a96", crate::theme::TEXT_MUTED);
+    let subtitle_color = parse_hex_color("#b4bec8", crate::theme::TEXT_SECONDARY);
+    let label_color = parse_hex_color("#e4e9ef", crate::theme::TEXT_PRIMARY);
+    let foot_color = parse_hex_color("#98a6b4", crate::theme::TEXT_MUTED);
     let response = egui::Area::new(egui::Id::new("hud-kpi-popover"))
         .order(egui::Order::Foreground)
         .interactable(false)
@@ -526,11 +658,11 @@ pub(crate) fn draw_hud_kpi_popover(
             egui::Frame::new()
                 .fill(crate::theme::BG_POPOVER)
                 .stroke(egui::Stroke::new(
-                    1.0,
-                    egui::Color32::from_rgba_unmultiplied(200, 174, 116, 122),
+                    1.2,
+                    egui::Color32::from_rgba_unmultiplied(200, 174, 116, 145),
                 ))
                 .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_MD))
-                .inner_margin(egui::Margin::symmetric(12, 10))
+                .inner_margin(egui::Margin::symmetric(14, 12))
                 .shadow(egui::Shadow {
                     offset: [0, 14],
                     blur: 34,
@@ -538,18 +670,18 @@ pub(crate) fn draw_hud_kpi_popover(
                     color: egui::Color32::from_rgba_unmultiplied(3, 6, 10, 184),
                 })
                 .show(ui, |ui| {
-                    let inner_w = WIDTH - 24.0;
+                    let inner_w = WIDTH - 28.0;
                     ui.set_width(inner_w);
                     let summary_galley = ui.painter().layout_no_wrap(
                         breakdown.summary_value.clone(),
-                        egui::FontId::proportional(12.5),
+                        crate::theme::font_ui_bold(ui.ctx(), 14.5),
                         crate::theme::TEXT_PRIMARY,
                     );
                     let title_max = (inner_w - summary_galley.size().x - 8.0).max(40.0);
                     let title_galley = truncate_galley(
                         ui,
                         &breakdown.title.to_uppercase(),
-                        11.0,
+                        12.5,
                         title_color,
                         title_max,
                     );
@@ -575,36 +707,36 @@ pub(crate) fn draw_hud_kpi_popover(
                         breakdown.title, breakdown.summary_value
                     ));
                     if !breakdown.subtitle.is_empty() {
-                        ui.add_space(2.0);
+                        ui.add_space(3.0);
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(&breakdown.subtitle)
-                                    .size(10.5)
+                                    .size(12.0)
                                     .color(subtitle_color),
                             )
                             .wrap(),
                         );
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(5.0);
                     let (sep_rect, _) =
                         ui.allocate_exact_size(egui::vec2(inner_w, 1.0), egui::Sense::hover());
                     ui.painter().rect_filled(
                         sep_rect,
                         0.0,
-                        egui::Color32::from_rgba_unmultiplied(154, 165, 177, 41),
+                        egui::Color32::from_rgba_unmultiplied(154, 165, 177, 46),
                     );
-                    ui.add_space(5.0);
+                    ui.add_space(6.0);
                     for (index, factor) in breakdown.factors.iter().enumerate() {
                         let row_w = ui.available_width();
                         let delta_galley = ui.painter().layout_no_wrap(
                             factor.formatted.clone(),
-                            egui::FontId::proportional(11.0),
+                            crate::theme::font_ui_bold(ui.ctx(), 12.5),
                             kpi_tone_color(factor.tone),
                         );
                         let label_max = (row_w - delta_galley.size().x - 8.0).max(60.0);
                         let label_galley = ui.painter().layout(
                             factor.label.clone(),
-                            egui::FontId::proportional(11.0),
+                            egui::FontId::proportional(12.5),
                             label_color,
                             label_max,
                         );
@@ -626,21 +758,21 @@ pub(crate) fn draw_hud_kpi_popover(
                             kpi_tone_color(factor.tone),
                         );
                         if index + 1 < breakdown.factors.len() {
-                            ui.add_space(4.0);
+                            ui.add_space(5.0);
                         }
                     }
-                    ui.add_space(5.0);
+                    ui.add_space(6.0);
                     let (sep2_rect, _) =
                         ui.allocate_exact_size(egui::vec2(inner_w, 1.0), egui::Sense::hover());
                     ui.painter().rect_filled(
                         sep2_rect,
                         0.0,
-                        egui::Color32::from_rgba_unmultiplied(154, 165, 177, 31),
+                        egui::Color32::from_rgba_unmultiplied(154, 165, 177, 36),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(5.0);
                     let foot_galley = ui.painter().layout_no_wrap(
-                        "Clicca per aprire la scheda".to_string(),
-                        egui::FontId::proportional(9.5),
+                        "Clicca la scheda per aprire · Clicca ? per spiegazione".to_string(),
+                        egui::FontId::proportional(11.0),
                         foot_color,
                     );
                     let (foot_rect, _) = ui.allocate_exact_size(

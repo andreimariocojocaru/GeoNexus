@@ -51,20 +51,20 @@ pub(crate) fn nation_pick_card(
     crate::flags::paint_flag(&painter, flag_rect, &brief.iso_num);
     let text_x = flag_rect.right() + 8.0;
     let max_text_w = (rect.right() - text_x - 8.0).max(30.0);
-    let name_galley = truncate_galley(ui, &brief.name, 12.5, theme::TEXT_PRIMARY, max_text_w);
+    let name_galley = truncate_galley(ui, &brief.name, 14.0, theme::TEXT_PRIMARY, max_text_w);
     let meta = crate::economy::format_billions(brief.gdp_b);
     let meta_galley = ui.painter().layout_no_wrap(
         meta,
-        egui::FontId::proportional(10.5),
+        egui::FontId::proportional(12.0),
         theme::TEXT_SECONDARY,
     );
     painter.galley(
-        egui::pos2(text_x, rect.top() + 8.0),
+        egui::pos2(text_x, rect.top() + 7.0),
         name_galley,
         theme::TEXT_PRIMARY,
     );
     painter.galley(
-        egui::pos2(text_x, rect.top() + 25.0),
+        egui::pos2(text_x, rect.top() + 26.0),
         meta_galley,
         theme::TEXT_SECONDARY,
     );
@@ -619,19 +619,53 @@ pub(crate) fn draw_start_main_panel(
                                     theme::ACCENT_BRASS,
                                 );
                                 ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    rich_label(
-                                        ui,
-                                        &[
-                                            ("GeoNexus ", 31.0, theme::TEXT_PRIMARY, 0.6),
-                                            ("2026", 31.0, theme::ACCENT_BRASS, 0.6),
-                                        ],
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    // 3D embossed metallic Hearts-of-Iron-style title plaque.
+                                    let (title_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(268.0, 38.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let painter = ui.painter();
+                                    let font = theme::font_carto_country(ui.ctx(), 32.0);
+                                    let base_pos =
+                                        egui::pos2(title_rect.left(), title_rect.top() + 2.0);
+                                    for (dx, dy, a) in
+                                        [(3.0, 3.6, 175u8), (2.0, 2.4, 200), (1.0, 1.2, 225)]
+                                    {
+                                        painter.text(
+                                            base_pos + egui::vec2(dx, dy),
+                                            egui::Align2::LEFT_TOP,
+                                            "GEONEXUS 2026",
+                                            font.clone(),
+                                            egui::Color32::from_rgba_unmultiplied(6, 8, 12, a),
+                                        );
+                                    }
+                                    painter.text(
+                                        base_pos + egui::vec2(-0.7, -0.7),
+                                        egui::Align2::LEFT_TOP,
+                                        "GEONEXUS 2026",
+                                        font.clone(),
+                                        egui::Color32::from_rgba_unmultiplied(255, 245, 210, 170),
+                                    );
+                                    let g_main = painter.layout_no_wrap(
+                                        "GEONEXUS ".to_string(),
+                                        font.clone(),
+                                        theme::TEXT_PRIMARY,
+                                    );
+                                    let main_w = g_main.size().x;
+                                    painter.galley(base_pos, g_main, theme::TEXT_PRIMARY);
+                                    painter.text(
+                                        base_pos + egui::vec2(main_w, 0.0),
+                                        egui::Align2::LEFT_TOP,
+                                        "2026",
+                                        font,
+                                        egui::Color32::from_rgb(236, 198, 114),
                                     );
                                     ui.label(
                                         egui::RichText::new(
                                             "Simulatore Geopolitico, Economico e Parlamentare",
                                         )
-                                        .size(12.5)
+                                        .size(13.5)
                                         .color(theme::TEXT_SECONDARY),
                                     );
                                 });

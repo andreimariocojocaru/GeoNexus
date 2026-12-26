@@ -12,20 +12,23 @@ pub(crate) fn intel_kpi_card(
         .fill(crate::theme::BG_CARD)
         .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE))
         .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(8, 6))
+        .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new(label)
-                    .size(9.5)
-                    .strong()
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 11.0))
                     .color(crate::theme::TEXT_MUTED),
             );
-            ui.label(egui::RichText::new(value).size(15.0).strong().color(color));
+            ui.label(
+                egui::RichText::new(value)
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 18.0))
+                    .color(color),
+            );
             if !detail.is_empty() {
                 ui.label(
                     egui::RichText::new(detail)
-                        .size(9.5)
-                        .color(crate::theme::TEXT_MUTED),
+                        .size(11.5)
+                        .color(crate::theme::TEXT_SECONDARY),
                 );
             }
         });
@@ -65,6 +68,22 @@ pub(crate) fn draw_tab_intelligence(
         return;
     };
 
+    // AI-generated National Intelligence Operations Center header illustration.
+    crate::artwork::draw_header_banner(
+        ui,
+        crate::artwork::ArtKey::IntelBanner,
+        118.0,
+        "SERVIZI SEGRETI & CONTROSPIONAGGIO",
+        &format!(
+            "{} · Postura {} · {:.0}/100 IP operativi",
+            agency.budget_level.label(),
+            agency.posture.label(),
+            agency.intel_points().floor()
+        ),
+        crate::theme::ACCENT_STEEL,
+    );
+    ui.add_space(6.0);
+
     // Foreign target dossier card (#55): always populated whenever any foreign
     // nation is selected so selecting a foreign country never leaves Intelligence
     // empty or disconnected from the map selection.
@@ -88,11 +107,10 @@ pub(crate) fn draw_tab_intelligence(
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 7.0;
-                    crate::flags::draw_flag(ui, &target_nation.iso_num, 15.0);
+                    crate::flags::draw_flag(ui, &target_nation.iso_num, 18.0);
                     ui.label(
                         egui::RichText::new(format!("Dossier Estero · {}", target_nation.name))
-                            .size(12.5)
-                            .strong()
+                            .font(crate::theme::font_ui_bold(ui.ctx(), 15.0))
                             .color(crate::theme::ACCENT_BRASS),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -294,10 +312,9 @@ pub(crate) fn draw_tab_intelligence(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                egui::RichText::new("Budget operativo")
-                    .size(11.0)
-                    .strong()
-                    .color(crate::theme::TEXT_MUTED),
+                egui::RichText::new("BUDGET OPERATIVO")
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
+                    .color(crate::theme::TEXT_SECONDARY),
             );
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(3.0, 4.0);
@@ -317,10 +334,9 @@ pub(crate) fn draw_tab_intelligence(
             });
             ui.add_space(2.0);
             ui.label(
-                egui::RichText::new("Postura di controspionaggio")
-                    .size(11.0)
-                    .strong()
-                    .color(crate::theme::TEXT_MUTED),
+                egui::RichText::new("POSTURA DI CONTROSPIONAGGIO")
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
+                    .color(crate::theme::TEXT_SECONDARY),
             );
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(3.0, 4.0);

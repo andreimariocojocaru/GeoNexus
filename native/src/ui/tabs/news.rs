@@ -1,9 +1,10 @@
 use super::*;
 
-/// Italian labels for the News tab category filter chips (web NewsPanel).
+/// Italian labels for the News tab category filter chips.
 pub(crate) fn news_category_label(category: &str) -> &'static str {
     match category {
         "war" => "Guerra",
+        "ai" => "Intelligenza Artificiale",
         "energy" => "Energia",
         "economy" => "Economia",
         "politics" => "Politica",
@@ -14,8 +15,9 @@ pub(crate) fn news_category_label(category: &str) -> &'static str {
     }
 }
 
-pub(crate) const NEWS_CATEGORY_ORDER: [&str; 7] = [
+pub(crate) const NEWS_CATEGORY_ORDER: [&str; 8] = [
     "war",
+    "ai",
     "energy",
     "economy",
     "politics",
@@ -76,46 +78,53 @@ pub(crate) fn draw_news_card(
         .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(egui::Margin {
             left: 14,
-            right: 11,
-            top: 9,
-            bottom: 9,
+            right: 12,
+            top: 10,
+            bottom: 10,
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(news_category_label(&item.category).to_uppercase())
-                        .size(10.0)
-                        .strong()
-                        .color(accent),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(format_sim_date(item.day))
-                            .size(10.5)
-                            .color(crate::theme::TEXT_MUTED),
+                ui.spacing_mut().item_spacing.x = 11.0;
+                crate::artwork::draw_news_thumbnail(ui, &item.category, 112.0, 66.0);
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width().max(120.0));
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(news_category_label(&item.category).to_uppercase())
+                                .font(crate::theme::font_ui_bold(ui.ctx(), 11.5))
+                                .color(accent),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(format_sim_date(item.day))
+                                    .size(11.5)
+                                    .color(crate::theme::TEXT_MUTED),
+                            );
+                        });
+                    });
+                    ui.add_space(2.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&item.title)
+                                .font(crate::theme::font_ui_bold(ui.ctx(), 14.5))
+                                .color(parse_hex_color("#f2ede0", crate::theme::TEXT_PRIMARY)),
+                        )
+                        .wrap(),
                     );
+                    if !item.body.is_empty() {
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&item.body)
+                                    .size(13.0)
+                                    .color(crate::theme::TEXT_SECONDARY),
+                            )
+                            .wrap(),
+                        );
+                    }
                 });
             });
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&item.title)
-                        .size(12.5)
-                        .strong()
-                        .color(parse_hex_color("#ece7da", crate::theme::TEXT_PRIMARY)),
-                )
-                .wrap(),
-            );
-            if !item.body.is_empty() {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&item.body)
-                            .size(12.0)
-                            .color(crate::theme::TEXT_SECONDARY),
-                    )
-                    .wrap(),
-                );
-            }
         });
     let rect = card.response.rect;
     let painter = ui.painter();

@@ -35,13 +35,12 @@ pub(crate) fn draw_services_kpi(ui: &mut egui::Ui, economy: &NationEconomy) {
                     column.vertical_centered(|ui| {
                         ui.label(
                             egui::RichText::new(*label)
-                                .size(10.0)
+                                .font(crate::theme::font_ui_bold(ui.ctx(), 12.0))
                                 .color(crate::theme::TEXT_SECONDARY),
                         );
                         ui.label(
                             egui::RichText::new(format!("{value:.0}"))
-                                .size(15.0)
-                                .strong()
+                                .font(crate::theme::font_ui_bold(ui.ctx(), 19.0))
                                 .color(crate::theme::TEXT_PRIMARY),
                         );
                         let width = (ui.available_width() - 4.0).max(1.0);
@@ -809,34 +808,34 @@ pub(crate) fn draw_overview_kpi_strip(
         ui.spacing_mut().item_spacing.x = gap;
         for card in &cards {
             let (rect, response) =
-                ui.allocate_exact_size(egui::vec2(card_w, 48.0), egui::Sense::click());
+                ui.allocate_exact_size(egui::vec2(card_w, 58.0), egui::Sense::click());
             let painter = ui.painter();
             painter.rect(
                 rect,
-                egui::CornerRadius::same(7),
+                egui::CornerRadius::same(8),
                 if response.hovered() {
                     crate::theme::BG_CARD_HOVER
                 } else {
                     crate::theme::BG_CARD
                 },
                 egui::Stroke::new(
-                    1.0,
-                    egui::Color32::from_rgba_unmultiplied(200, 174, 116, 71),
+                    1.1,
+                    egui::Color32::from_rgba_unmultiplied(200, 174, 116, 84),
                 ),
                 egui::StrokeKind::Inside,
             );
             painter.text(
-                egui::pos2(rect.left() + 9.0, rect.top() + 8.0),
+                egui::pos2(rect.left() + 10.0, rect.top() + 8.0),
                 egui::Align2::LEFT_TOP,
                 card.label.to_uppercase(),
-                egui::FontId::proportional(9.5),
-                parse_hex_color("#9ea8b3", crate::theme::TEXT_MUTED),
+                crate::theme::font_ui_bold(ui.ctx(), 11.0),
+                parse_hex_color("#b4bec8", crate::theme::TEXT_SECONDARY),
             );
             painter.text(
-                egui::pos2(rect.left() + 9.0, rect.top() + 21.0),
+                egui::pos2(rect.left() + 10.0, rect.top() + 25.0),
                 egui::Align2::LEFT_TOP,
                 &card.value,
-                egui::FontId::proportional(14.0),
+                crate::theme::font_ui_bold(ui.ctx(), 17.5),
                 card.color,
             );
             let response = response
@@ -1216,22 +1215,21 @@ pub(crate) fn draw_tab_state(
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if let Some(person) = head {
-                            draw_politician_portrait(ui, person, 38.0);
+                            draw_politician_portrait(ui, person, 52.0);
                             ui.vertical(|ui| {
                                 ui.label(
                                     egui::RichText::new(&person.role_title)
-                                        .size(10.0)
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 11.5))
                                         .color(crate::theme::ACCENT_BRASS),
                                 );
                                 ui.label(
                                     egui::RichText::new(person.full_name())
-                                        .size(12.5)
-                                        .strong()
+                                        .font(crate::theme::font_ui_bold(ui.ctx(), 15.5))
                                         .color(crate::theme::TEXT_PRIMARY),
                                 );
                                 ui.label(
                                     egui::RichText::new(&person.ideology_label)
-                                        .size(10.0)
+                                        .size(12.0)
                                         .color(crate::theme::TEXT_SECONDARY),
                                 );
                             });
@@ -1285,8 +1283,7 @@ pub(crate) fn draw_tab_state(
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new("CONTRATTO DI LEGISLATURA · PROMESSE")
-                    .size(11.0)
-                    .strong()
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
                     .color(crate::theme::ACCENT_BRASS),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1323,15 +1320,13 @@ pub(crate) fn draw_tab_state(
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(&promise.title)
-                                .size(11.5)
-                                .strong()
+                                .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
                                 .color(crate::theme::TEXT_PRIMARY),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
                                 egui::RichText::new(promise.status.label().to_uppercase())
-                                    .size(9.5)
-                                    .strong()
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 11.0))
                                     .color(color),
                             );
                         });
@@ -1339,7 +1334,7 @@ pub(crate) fn draw_tab_state(
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(&promise.summary)
-                                .size(10.5)
+                                .size(12.5)
                                 .color(crate::theme::TEXT_SECONDARY),
                         )
                         .wrap(),

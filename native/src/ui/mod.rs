@@ -281,6 +281,39 @@ impl HudKpi {
             Self::Approval => &breakdowns.approval,
         }
     }
+
+    /// Plain-Italian educational explainer for the `?` button on each top HUD
+    /// indicator so any player immediately understands what the KPI means and
+    /// how to manage it in-game.
+    pub fn beginner_guide(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Gdp => (
+                "Cos'è il PIL (Prodotto Interno Lordo)?",
+                "È il valore totale di tutto ciò che il Paese produce in un anno: fabbriche, servizi, commerci, turismo e tecnologia. La percentuale accanto (+ o -) indica se l'economia sta crescendo o andando in recessione.",
+                "Consiglio: tasse troppo alte frenano il PIL; investimenti in istruzione, infrastrutture, ricerca ed energia a basso costo lo fanno crescere.",
+            ),
+            Self::Treasury => (
+                "Cos'è la Cassa e il Bilancio Mensile?",
+                "La Cassa è il denaro liquido subito disponibile nel tesoro dello Stato. Ogni mese entra il gettito fiscale ed escono spese pubbliche e interessi sul debito: se il saldo è negativo la cassa scende.",
+                "Consiglio: tieni margine in cassa per costruire centrali elettriche, riforme e gestire emergenze senza finire in crisi finanziaria.",
+            ),
+            Self::DebtSpread => (
+                "Cosa sono Debito/PIL e Spread?",
+                "Il Debito/PIL confronta tutto il debito pubblico con la grandezza dell'economia (es. 135% = debito superiore a un anno di PIL). Lo Spread (in punti base) misura quanto i mercati si fidano del tuo Paese: più è alto (oltre 200), più interessi paghi ogni mese.",
+                "Consiglio: riduci il deficit, fai crescere il PIL ed evita instabilità politica per far scendere lo Spread e risparmiare miliardi di interessi.",
+            ),
+            Self::Energy => (
+                "Cos'è la Copertura Energetica?",
+                "Indica quanta elettricità producono le tue centrali (più eventuali importazioni) rispetto al fabbisogno di famiglie e industrie. Sotto il 100% ci sono carenze: le bollette schizzano, l'inflazione sale e le fabbriche rallentano.",
+                "Consiglio: costruisci centrali nelle regioni con slot disponibili e bilancia rinnovabili con fonti stabili (nucleare, idro, gas).",
+            ),
+            Self::Approval => (
+                "Cos'è il Consenso Popolare?",
+                "È la percentuale di cittadini che approva l'operato del governo. Determina la tenuta della maggioranza in Parlamento, le elezioni e il rischio di scioperi o proteste.",
+                "Consiglio: mantieni bollette basse, buoni servizi pubblici (sanità e pensioni) ed evita stangate fiscali improvvise o scandali nel gabinetto.",
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,6 +374,10 @@ pub struct WorldUiState {
     pub hud_popover_rect: Option<egui::Rect>,
     /// Screen rect of the hovered HUD chip (popover anchor).
     pub hud_chip_anchor: Option<egui::Rect>,
+    /// Educational `?` guide popup opened on a top HUD KPI chip.
+    pub hud_guide_kpi: Option<HudKpi>,
+    /// Anchor rect for the educational `?` guide popup.
+    pub hud_guide_anchor: Option<egui::Rect>,
     /// News tab category filter (`None` = Tutte).
     pub news_filter: Option<String>,
     /// Visible rows cap in the World list (`Mostra altre` adds `WORLD_PAGE`).
@@ -357,6 +394,8 @@ impl Default for WorldUiState {
             hovered_hud_kpi: None,
             hud_popover_rect: None,
             hud_chip_anchor: None,
+            hud_guide_kpi: None,
+            hud_guide_anchor: None,
             news_filter: None,
             world_limit: WORLD_PAGE,
             treaty_revoke_confirm: None,

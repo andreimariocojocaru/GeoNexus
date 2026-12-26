@@ -4,6 +4,7 @@ use super::*;
 pub(crate) struct ShellState<'w> {
     pub(crate) phase: ResMut<'w, PlayPhase>,
     pub(crate) view: ResMut<'w, MapView>,
+    pub(crate) presentation: ResMut<'w, crate::game::GlobePresentation>,
     pub(crate) marker_layer: ResMut<'w, crate::globe::PlantMarkerLayer>,
     pub(crate) hovered_plant: Res<'w, HoveredPlantMarker>,
     pub(crate) focus: ResMut<'w, NationFocus>,
@@ -37,21 +38,22 @@ pub(crate) type WorldResources<'w> = (
 // --- Floating shell geometry (web layout.css:548-720, 907-998) -------------
 
 pub(crate) const RAIL_LEFT: f32 = 12.0;
-pub(crate) const RAIL_TOP: f32 = 70.0;
-pub(crate) const RAIL_WIDTH: f32 = 72.0;
-pub(crate) const DRAWER_LEFT: f32 = 94.0;
-pub(crate) const DRAWER_TOP: f32 = 70.0;
+pub(crate) const RAIL_TOP: f32 = 78.0;
+pub(crate) const RAIL_WIDTH: f32 = 96.0;
+pub(crate) const DRAWER_LEFT: f32 = 118.0;
+pub(crate) const DRAWER_TOP: f32 = 78.0;
 pub(crate) const DOCK_RIGHT: f32 = 14.0;
 pub(crate) const DOCK_BOTTOM: f32 = 48.0;
 pub(crate) const INSPECTOR_RIGHT: f32 = 14.0;
-pub(crate) const INSPECTOR_TOP: f32 = 70.0;
-pub(crate) const DRAWER_HEADER_HEIGHT: f32 = 52.0;
+pub(crate) const INSPECTOR_TOP: f32 = 78.0;
+pub(crate) const DRAWER_HEADER_HEIGHT: f32 = 54.0;
 pub(crate) const DRAWER_FOOTER_ROW_HEIGHT: f32 = 30.0;
 pub(crate) const DRAWER_FOOTER_PAD_Y: f32 = 10.0;
 
-/// Web `.command-drawer` width: `clamp(460px, 34vw, 540px)`.
+/// Expanded command drawer width: `clamp(500px, 38vw, 600px)` so larger bold
+/// typography, Economy analytics, Energy regional grids and War/Intel art breathe.
 pub(crate) fn drawer_width(viewport_width: f32) -> f32 {
-    (viewport_width * 0.34).clamp(460.0, 540.0)
+    (viewport_width * 0.38).clamp(500.0, 600.0)
 }
 
 /// Web `.command-drawer` height: top HUD+12 to bottom ticker+12.
@@ -193,6 +195,7 @@ pub(crate) fn draw_nation_panel(
     // ensure z-order: hud 20, drawer 25 (set via block rects below)
     let phase = &mut shell.phase;
     let view = &mut shell.view;
+    let presentation = &mut shell.presentation;
     let marker_layer = &mut shell.marker_layer;
     let hovered_plant = &shell.hovered_plant;
     let focus = &mut shell.focus;
@@ -331,14 +334,19 @@ pub(crate) fn draw_nation_panel(
             .max_rect(ctx.viewport_rect()),
     );
     let hud = egui::Panel::top("hud")
-        .min_size(58.0)
-        .max_size(58.0)
+        .min_size(68.0)
+        .max_size(68.0)
         .show(&mut root, |ui| {
             let hud_rect = ui.max_rect();
+            let mut left_end_x = hud_rect.left() + 210.0;
+            let mut right_start_x = hud_rect.right() - 440.0;
+
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
+                ui.spacing_mut().item_spacing.x = 8.0;
                 if let Some(economy) = &player {
-                    if draw_hud_nation_chip(ui, economy, &world.5).clicked() {
+                    let nation_resp = draw_hud_nation_chip(ui, economy, &world.5);
+                    left_end_x = nation_resp.rect.right() + 10.0;
+                    if nation_resp.clicked() {
                         sfx.play(SfxKind::UiClick);
                         focus.selected = Some(player_iso().to_string());
                         focus.hovered = None;
@@ -355,49 +363,6 @@ pub(crate) fn draw_nation_panel(
                         camera_focus.distance = dist;
                         camera_focus.nonce = next_nonce;
                     }
-                    let mut hovered_chip: Option<HudKpi> = None;
-                    let mut hovered_anchor: Option<egui::Rect> = None;
-                    let mut clicked_chip: Option<HudKpi> = None;
-                    for kpi in HudKpi::ALL {
-                        let inspected = world_ui.hovered_hud_kpi == Some(kpi);
-                        let response = draw_hud_kpi_chip(ui, kpi, economy, inspected);
-                        if response.hovered() || response.has_focus() {
-                            hovered_chip = Some(kpi);
-                            hovered_anchor = Some(response.rect);
-                        }
-                        if response.clicked() {
-                            clicked_chip = Some(kpi);
-                        }
-                    }
-                    let pointer = ui.ctx().input(|input| input.pointer.hover_pos());
-                    let over_popover = world_ui
-                        .hud_popover_rect
-                        .is_some_and(|rect| pointer.is_some_and(|point| rect.contains(point)));
-                    if let Some(kpi) = clicked_chip {
-                        sfx.play(SfxKind::UiClick);
-                        focus.selected = Some(player_iso().to_string());
-                        focus.hovered = None;
-                        focus.hovered_province = None;
-                        *tab = kpi.tab();
-                        overlay.drawer_open = true;
-                        world_ui.hovered_hud_kpi = None;
-                        world_ui.hud_popover_rect = None;
-                        world_ui.hud_chip_anchor = None;
-                    } else if let Some(kpi) = hovered_chip {
-                        if world_ui.hovered_hud_kpi != Some(kpi) {
-                            world_ui.hud_popover_rect = None;
-                        }
-                        world_ui.hovered_hud_kpi = Some(kpi);
-                        world_ui.hud_chip_anchor = hovered_anchor;
-                    } else if !over_popover {
-                        world_ui.hovered_hud_kpi = None;
-                        world_ui.hud_popover_rect = None;
-                        world_ui.hud_chip_anchor = None;
-                    }
-                } else {
-                    world_ui.hovered_hud_kpi = None;
-                    world_ui.hud_popover_rect = None;
-                    world_ui.hud_chip_anchor = None;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -448,34 +413,148 @@ pub(crate) fn draw_nation_panel(
                         }
                     }
                     draw_speed_controls(ui, &mut time_speed, overlay, sfx);
-                    draw_hud_date_box(ui, clock.day, time_speed.hour, time_speed.speed);
+                    let date_resp =
+                        draw_hud_date_box(ui, clock.day, time_speed.hour, time_speed.speed);
+                    right_start_x = date_resp.rect.left() - 10.0;
                 });
             });
+
+            // Center the 5 big KPI chips (PIL, Cassa, Debito/Spread, Energia, Consenso)
+            // cleanly in the middle of the top HUD bar between left nation chip and right controls.
+            if let Some(economy) = &player {
+                let avail_w = (right_start_x - left_end_x).max(260.0);
+                let center_rect = egui::Rect::from_min_max(
+                    egui::pos2(left_end_x, hud_rect.top() + 4.0),
+                    egui::pos2(left_end_x + avail_w, hud_rect.bottom() - 4.0),
+                );
+                let mut hovered_chip: Option<HudKpi> = None;
+                let mut hovered_anchor: Option<egui::Rect> = None;
+                let mut clicked_chip: Option<HudKpi> = None;
+                let mut toggled_guide: Option<(HudKpi, egui::Rect)> = None;
+
+                // Estimate total strip width (~580px) to horizontally center inside center_rect.
+                let strip_w = 576.0f32.min(avail_w);
+                let strip_x = center_rect.left() + ((avail_w - strip_w) * 0.5).max(0.0);
+                let kpi_rect = egui::Rect::from_min_size(
+                    egui::pos2(strip_x, center_rect.top()),
+                    egui::vec2(
+                        avail_w - (strip_x - center_rect.left()),
+                        center_rect.height(),
+                    ),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(kpi_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        for kpi in HudKpi::ALL {
+                            let inspected = world_ui.hovered_hud_kpi == Some(kpi);
+                            let guide_open = world_ui.hud_guide_kpi == Some(kpi);
+                            let (response, help_clicked) =
+                                draw_hud_kpi_chip(ui, kpi, economy, inspected, guide_open);
+                            if help_clicked {
+                                toggled_guide = Some((kpi, response.rect));
+                            } else {
+                                if response.hovered() || response.has_focus() {
+                                    hovered_chip = Some(kpi);
+                                    hovered_anchor = Some(response.rect);
+                                }
+                                if response.clicked() {
+                                    clicked_chip = Some(kpi);
+                                }
+                            }
+                        }
+                    },
+                );
+
+                let pointer = ui.ctx().input(|input| input.pointer.hover_pos());
+                let over_popover = world_ui
+                    .hud_popover_rect
+                    .is_some_and(|rect| pointer.is_some_and(|point| rect.contains(point)));
+                if let Some((kpi, rect)) = toggled_guide {
+                    sfx.play(SfxKind::UiClick);
+                    if world_ui.hud_guide_kpi == Some(kpi) {
+                        world_ui.hud_guide_kpi = None;
+                        world_ui.hud_guide_anchor = None;
+                    } else {
+                        world_ui.hud_guide_kpi = Some(kpi);
+                        world_ui.hud_guide_anchor = Some(rect);
+                    }
+                    world_ui.hovered_hud_kpi = None;
+                    world_ui.hud_popover_rect = None;
+                } else if let Some(kpi) = clicked_chip {
+                    sfx.play(SfxKind::UiClick);
+                    focus.selected = Some(player_iso().to_string());
+                    focus.hovered = None;
+                    focus.hovered_province = None;
+                    *tab = kpi.tab();
+                    overlay.drawer_open = true;
+                    world_ui.hovered_hud_kpi = None;
+                    world_ui.hud_popover_rect = None;
+                    world_ui.hud_chip_anchor = None;
+                    world_ui.hud_guide_kpi = None;
+                } else if let Some(kpi) = hovered_chip {
+                    if world_ui.hovered_hud_kpi != Some(kpi) {
+                        world_ui.hud_popover_rect = None;
+                    }
+                    world_ui.hovered_hud_kpi = Some(kpi);
+                    world_ui.hud_chip_anchor = hovered_anchor;
+                } else if !over_popover {
+                    world_ui.hovered_hud_kpi = None;
+                    world_ui.hud_popover_rect = None;
+                    world_ui.hud_chip_anchor = None;
+                }
+            } else {
+                world_ui.hovered_hud_kpi = None;
+                world_ui.hud_popover_rect = None;
+                world_ui.hud_chip_anchor = None;
+                world_ui.hud_guide_kpi = None;
+            }
             ui.painter().hline(
                 hud_rect.x_range(),
                 hud_rect.bottom() - 0.5,
-                egui::Stroke::new(1.0, theme::HUD_BORDER),
+                egui::Stroke::new(1.2, theme::HUD_BORDER),
             );
         });
-    // Hover/focus KPI breakdown popover (web `activeHudBreakdown`, lazy).
-    if let (Some(kpi), Some(anchor), Some(economy)) =
-        (world_ui.hovered_hud_kpi, world_ui.hud_chip_anchor, &player)
-    {
-        let can_show = !overlay.any_modal_open()
-            && !government_modal_open(&shell.gov_ui)
-            && world.6.pending.is_none()
-            && world.7.outcome.is_none();
-        if can_show {
-            let nations = nation_slice(&economies);
-            let breakdowns = crate::economy::compute_nation_breakdowns(
-                economy, &nations, &world.2, &world.4, clock.day,
-            );
-            let breakdown = kpi.breakdown(&breakdowns);
-            let rect = draw_hud_kpi_popover(ctx, anchor, breakdown, ctx.viewport_rect());
-            world_ui.hud_popover_rect = Some(rect);
+    // Interactive `?` beginner guide popup (takes priority over hover popover).
+    let modal_blocks_hud = overlay.any_modal_open()
+        || government_modal_open(&shell.gov_ui)
+        || world.6.pending.is_some()
+        || world.7.outcome.is_some();
+    if let (Some(guide_kpi), Some(anchor)) = (world_ui.hud_guide_kpi, world_ui.hud_guide_anchor) {
+        if modal_blocks_hud {
+            world_ui.hud_guide_kpi = None;
+            world_ui.hud_guide_anchor = None;
+        } else {
+            let (_rect, closed) =
+                draw_hud_kpi_guide_card(ctx, guide_kpi, anchor, ctx.viewport_rect());
+            if closed {
+                sfx.play(SfxKind::UiClick);
+                world_ui.hud_guide_kpi = None;
+                world_ui.hud_guide_anchor = None;
+            }
+        }
+    }
+    // Hover/focus KPI breakdown popover (hidden while beginner guide is open).
+    if world_ui.hud_guide_kpi.is_none() {
+        if let (Some(kpi), Some(anchor), Some(economy)) =
+            (world_ui.hovered_hud_kpi, world_ui.hud_chip_anchor, &player)
+        {
+            if !modal_blocks_hud {
+                let nations = nation_slice(&economies);
+                let breakdowns = crate::economy::compute_nation_breakdowns(
+                    economy, &nations, &world.2, &world.4, clock.day,
+                );
+                let breakdown = kpi.breakdown(&breakdowns);
+                let rect = draw_hud_kpi_popover(ctx, anchor, breakdown, ctx.viewport_rect());
+                world_ui.hud_popover_rect = Some(rect);
+            } else {
+                world_ui.hud_popover_rect = None;
+                world_ui.hovered_hud_kpi = None;
+            }
         } else {
             world_ui.hud_popover_rect = None;
-            world_ui.hovered_hud_kpi = None;
         }
     } else {
         world_ui.hud_popover_rect = None;
@@ -612,6 +691,26 @@ pub(crate) fn draw_nation_panel(
                                     }
                                     if map_view_button(
                                         ui,
+                                        "Satellite",
+                                        Icon::Eye,
+                                        **presentation
+                                            == crate::game::GlobePresentation::Geographic,
+                                        "Attiva/disattiva la mappa satellitare NASA Blue Marble (di default resta politica)",
+                                    )
+                                    .clicked()
+                                    {
+                                        sfx.play(SfxKind::UiClick);
+                                        **presentation = match **presentation {
+                                            crate::game::GlobePresentation::Political => {
+                                                crate::game::GlobePresentation::Geographic
+                                            }
+                                            crate::game::GlobePresentation::Geographic => {
+                                                crate::game::GlobePresentation::Political
+                                            }
+                                        };
+                                    }
+                                    if map_view_button(
+                                        ui,
                                         "Centrali",
                                         Icon::Zap,
                                         marker_layer.visible,
@@ -711,9 +810,8 @@ pub(crate) fn draw_nation_panel(
                                                     theme::ACCENT_BRASS,
                                                 );
                                                 ui.label(
-                                                    egui::RichText::new(active.title())
-                                                        .size(15.0)
-                                                        .strong()
+                                                    egui::RichText::new(active.title().to_uppercase())
+                                                        .font(theme::font_ui_bold(ui.ctx(), 17.0))
                                                         .color(theme::TEXT_PRIMARY),
                                                 );
                                                 ui.with_layout(
@@ -866,6 +964,7 @@ pub(crate) fn draw_nation_panel(
                                                 &mut economies,
                                                 &mut notice,
                                                 &mut shell.placement,
+                                                shell.province_index.as_deref(),
                                                 overlay,
                                                 sfx,
                                             ),
@@ -1048,6 +1147,7 @@ pub(crate) fn draw_nation_panel(
         **view,
         &cameras,
         shell.land_index.as_deref(),
+        shell.province_index.as_deref(),
         &mut shell.placement,
         &clock,
         &mut world,

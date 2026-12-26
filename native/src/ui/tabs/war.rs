@@ -93,19 +93,19 @@ pub(crate) fn war_meter(ui: &mut egui::Ui, label: &str, value: f64) {
 pub(crate) fn war_stat(ui: &mut egui::Ui, label: &str, value: String) {
     egui::Frame::new()
         .fill(crate::theme::BG_INPUT)
+        .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE))
         .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_MD))
-        .inner_margin(egui::Margin::symmetric(8, 6))
+        .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                egui::RichText::new(label)
-                    .size(10.0)
+                egui::RichText::new(label.to_uppercase())
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 11.0))
                     .color(crate::theme::TEXT_MUTED),
             );
             ui.label(
                 egui::RichText::new(value)
-                    .size(15.0)
-                    .strong()
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 18.5))
                     .color(crate::theme::TEXT_PRIMARY),
             );
         });
@@ -141,57 +141,76 @@ pub(crate) fn draw_tab_war(
     let wars_snapshot = world.2.clone();
     let mut action: Option<WarUiAction> = None;
 
+    // Dramatic AI-generated War Command Room header illustration.
+    let active_count = wars_snapshot.fronts.len();
+    let subtitle = if active_count == 0 {
+        "Stato Maggiore in prontezza operativa · Nessun fronte attivo".to_string()
+    } else if active_count == 1 {
+        "1 conflitto attivo monitorato dallo Stato Maggiore".to_string()
+    } else {
+        format!("{active_count} conflitti attivi monitorati dallo Stato Maggiore")
+    };
+    crate::artwork::draw_header_banner(
+        ui,
+        crate::artwork::ArtKey::WarBanner,
+        122.0,
+        "COMANDO SUPREMO & FORZE ARMATE",
+        &subtitle,
+        crate::theme::ACCENT_CRIMSON,
+    );
+    ui.add_space(6.0);
+
     war_frame(ui, |ui| {
-        ui.label(
-            egui::RichText::new("Comando")
-                .size(12.5)
-                .strong()
-                .color(crate::theme::TEXT_PRIMARY),
-        );
         if let Some(economy) = &player_economy {
-            ui.label(
-                egui::RichText::new(format!(
-                    "Non muovi le unità una per una. Scegli la direttiva e la priorità: lo stato maggiore schiera terra, aria e mare. Dichiarare guerra costa {:.0} di Capitale Politico. Ora ne hai {:.0}.",
-                    WAR_DECLARE_COST, economy.political_capital
-                ))
-                .size(11.5)
-                .color(crate::theme::TEXT_SECONDARY),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("FORZE SCHIERABILI")
+                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
+                        .color(crate::theme::ACCENT_BRASS),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Dichiarazione: {:.0} CP · Disponibili: {:.0} CP",
+                            WAR_DECLARE_COST, economy.political_capital
+                        ))
+                        .size(12.5)
+                        .color(crate::theme::TEXT_SECONDARY),
+                    );
+                });
+            });
+            ui.add_space(5.0);
             ui.columns(3, |columns| {
                 war_stat(
                     &mut columns[0],
-                    "Terra",
+                    "Esercito (Terra)",
                     format!("{:.0}", economy.forces.land),
                 );
                 war_stat(
                     &mut columns[1],
-                    "Aria",
+                    "Aeronautica (Aria)",
                     format!("{:.0}", economy.forces.air),
                 );
                 war_stat(
                     &mut columns[2],
-                    "Mare",
+                    "Marina (Mare)",
                     format!("{:.0}", economy.forces.sea),
                 );
             });
-            ui.label(
-                egui::RichText::new(format!(
-                    "Infrastrutture {:.0}: terra al {:.0}%. Energia e petrolio: aria e mare al {:.0}%.",
-                    economy.infrastructure_quality,
-                    crate::war::land_mobility(economy.infrastructure_quality) * 100.0,
-                    crate::war::fuel_readiness(economy) * 100.0
-                ))
-                .size(11.0)
-                .color(crate::theme::TEXT_MUTED),
-            );
+            ui.add_space(6.0);
+            let land_mob = crate::war::land_mobility(economy.infrastructure_quality) * 100.0;
+            let fuel_rdy = crate::war::fuel_readiness(economy) * 100.0;
+            ui.columns(2, |cols| {
+                war_meter(&mut cols[0], "Logistica Terra (Infrastrutture)", land_mob);
+                war_meter(&mut cols[1], "Prontezza Aria/Mare (Carburante)", fuel_rdy);
+            });
         }
     });
 
     war_frame(ui, |ui| {
         ui.label(
-            egui::RichText::new("Difesa in pace")
-                .size(12.5)
-                .strong()
+            egui::RichText::new("DIFESA IN TEMPO DI PACE")
+                .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
                 .color(crate::theme::TEXT_PRIMARY),
         );
         if !government {
@@ -199,27 +218,21 @@ pub(crate) fn draw_tab_war(
                 egui::RichText::new(
                     "Sei all'opposizione: solo il Governo imposta postura, modernizzazione e aiuti.",
                 )
-                .size(11.0)
+                .size(12.5)
                 .color(crate::theme::ACCENT_AMBER),
             );
         }
         if let Some(economy) = &player_economy {
             let profile = crate::war::defense_profile(economy);
+            ui.add_space(4.0);
+            ui.columns(2, |cols| {
+                war_meter(&mut cols[0], "Deterrenza Strategica", profile.deterrence);
+                war_meter(&mut cols[1], "Prontezza Operativa", profile.readiness);
+            });
+            ui.add_space(5.0);
             ui.label(
-                egui::RichText::new(format!(
-                    "Deterrenza {:.0} · Prontezza {:.0} · Forze {:.0}/{:.0}/{:.0}",
-                    profile.deterrence,
-                    profile.readiness,
-                    economy.forces.land,
-                    economy.forces.air,
-                    economy.forces.sea
-                ))
-                .size(11.5)
-                .color(crate::theme::TEXT_SECONDARY),
-            );
-            ui.label(
-                egui::RichText::new("Postura")
-                    .size(11.0)
+                egui::RichText::new("Postura Militare")
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
                     .color(crate::theme::TEXT_PRIMARY),
             );
             ui.horizontal_wrapped(|ui| {
@@ -236,12 +249,13 @@ pub(crate) fn draw_tab_war(
             });
             ui.label(
                 egui::RichText::new(economy.defense_posture.hint())
-                    .size(10.0)
-                    .color(crate::theme::TEXT_MUTED),
+                    .size(12.0)
+                    .color(crate::theme::TEXT_SECONDARY),
             );
+            ui.add_space(4.0);
             ui.label(
-                egui::RichText::new("Priorità modernizzazione")
-                    .size(11.0)
+                egui::RichText::new("Priorità di Modernizzazione")
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 12.5))
                     .color(crate::theme::TEXT_PRIMARY),
             );
             ui.horizontal_wrapped(|ui| {
@@ -256,27 +270,30 @@ pub(crate) fn draw_tab_war(
                     }
                 }
             });
+            ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
-                    "Aiuti a una nazione in conflitto: militari ($2.5B, forze al destinatario) o finanziari ($4.0B, cassa al destinatario); +relazioni.",
+                    "Aiuti a nazioni in conflitto: Militari ($2.5B) o Finanziari ($4.0B) con bonus relazioni.",
                 )
-                .size(10.5)
+                .size(12.0)
                 .color(crate::theme::TEXT_MUTED),
             );
             let targets = crate::war::aid_targets(&wars_snapshot, &nations, player);
             if targets.is_empty() {
                 ui.label(
                     egui::RichText::new("Nessuna nazione in conflitto disponibile per gli aiuti.")
-                        .size(11.0)
+                        .size(12.5)
                         .color(crate::theme::TEXT_MUTED),
                 );
             }
             for target in targets {
                 ui.horizontal_wrapped(|ui| {
+                    crate::flags::draw_flag(ui, &target.iso_num, 15.0);
                     ui.label(
                         egui::RichText::new(format!("{} · {}", target.name, target.role))
-                            .size(11.0)
-                            .color(crate::theme::TEXT_SECONDARY),
+                            .size(13.0)
+                            .strong()
+                            .color(crate::theme::TEXT_PRIMARY),
                     );
                     for kind in AidKind::ALL {
                         let affordable = economy.treasury_b >= kind.cost_b();
@@ -292,17 +309,16 @@ pub(crate) fn draw_tab_war(
 
     war_frame(ui, |ui| {
         ui.label(
-            egui::RichText::new(format!("Conflitti attivi ({})", wars_snapshot.fronts.len()))
-                .size(12.5)
-                .strong()
+            egui::RichText::new(format!("CONFLITTI ATTIVI ({})", wars_snapshot.fronts.len()))
+                .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
                 .color(crate::theme::TEXT_PRIMARY),
         );
         if wars_snapshot.fronts.is_empty() {
             ui.label(
                 egui::RichText::new(
-                    "Nessun fronte aperto. Dalla scheda di una nazione puoi dichiarare guerra.",
+                    "Nessun fronte aperto. Dalla scheda di una nazione sulla mappa puoi dichiarare guerra.",
                 )
-                .size(11.5)
+                .size(13.0)
                 .color(crate::theme::TEXT_MUTED),
             );
         }
