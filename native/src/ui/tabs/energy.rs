@@ -219,7 +219,9 @@ pub(crate) fn energy_stat_tile(
 #[derive(Clone, Debug)]
 struct RegionEnergySlot {
     name: String,
+    #[allow(dead_code)]
     lat: f32,
+    #[allow(dead_code)]
     lon: f32,
     base_slots: u8,
     max_slots: u8,
@@ -464,11 +466,17 @@ pub(crate) fn draw_tab_energy(
                             .color(crate::theme::ACCENT_AMBER),
                         );
                     }
-                    let all_nations = nation_slice(economies);
+                    // Only clone actual energy partner nations (3-8) instead of all 173 every frame.
+                    let partner_isos = economy.energy_partner_isos();
+                    let partner_nations: Vec<NationEconomy> = economies
+                        .iter()
+                        .filter(|(n, _)| partner_isos.iter().any(|p| p == &n.iso_num))
+                        .map(|(_, e)| e.clone())
+                        .collect();
                     let (partner_rel, distressed) =
                         crate::economy::compute_partner_energy_reliability(
                             economy,
-                            &all_nations,
+                            &partner_nations,
                             &world.2,
                         );
                     let rel_pct = (partner_rel * 100.0).round() as i32;
@@ -650,9 +658,9 @@ pub(crate) fn draw_tab_energy(
             ui.add_space(3.0);
             ui.label(
                 egui::RichText::new(
-                    "Ogni regione ha da 1 a 10 slot centrali. Scegli la regione qui sopra oppure clicca \"Su Mappa\" per posizionare l'impianto direttamente sul territorio.",
+                    "Ogni regione ha da 1 a 10 slot centrali (potenziabili con '+1 Slot'). Quando clicchi \"Costruisci\" su un impianto qui sotto, la mappa mostra gli slot (es. 0/6) di tutte le tue regioni così puoi cliccare ogni volta dove costruire!",
                 )
-                .size(12.0)
+                .size(12.5)
                 .color(crate::theme::TEXT_SECONDARY),
             );
         });
@@ -662,9 +670,7 @@ pub(crate) fn draw_tab_energy(
     }
     ui.add_space(6.0);
 
-    let region_full = active_region.used_slots >= active_region.max_slots as usize;
     let mut start_placement: Option<&'static str> = None;
-    let mut region_build_kind: Option<&'static str> = None;
     egui::Frame::new()
         .fill(crate::theme::BG_CARD)
         .stroke(egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE))
@@ -672,21 +678,15 @@ pub(crate) fn draw_tab_energy(
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.label(
-                egui::RichText::new(format!(
-                    "COSTRUISCI IN {} ({}/{} SLOT)",
-                    active_region.name.to_uppercase(),
-                    active_region.used_slots,
-                    active_region.max_slots
-                ))
-                .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
-                .color(crate::theme::TEXT_PRIMARY),
+                egui::RichText::new("COSTRUISCI NUOVA CENTRALE (SCEGLI REGIONE SULLA MAPPA)")
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
+                    .color(crate::theme::TEXT_PRIMARY),
             );
             ui.add_space(5.0);
             for option in &PLANT_BUILD_OPTIONS {
                 let locked = option.kind == "nuclear" && nuclear_locked;
                 let treasury_blocked = player.treasury_b <= -30.0;
                 let enabled_map = !locked && !treasury_blocked;
-                let enabled_region = enabled_map && !region_full;
                 let is_placing = placement.pending_kind == Some(option.kind);
                 let border = if is_placing {
                     crate::theme::ACCENT_BRASS
@@ -713,53 +713,29 @@ pub(crate) fn draw_tab_energy(
                             );
                             ui.label(
                                 egui::RichText::new(option.name)
-                                    .font(crate::theme::font_ui_bold(ui.ctx(), 14.0))
+                                    .font(crate::theme::font_ui_bold(ui.ctx(), 14.5))
                                     .color(crate::theme::TEXT_PRIMARY),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    let map_btn = theme::button_enabled(
-                                        ui,
-                                        "Su Mappa",
-                                        ButtonVariant::Secondary,
-                                        ButtonSize::Small,
-                                        enabled_map,
-                                    )
-                                    .on_hover_text(
-                                        "Scegli il punto esatto sulla Mappa o sul Globo (rileva automaticamente la regione)",
-                                    );
-                                    if map_btn.clicked() && enabled_map {
-                                        start_placement = Some(option.kind);
-                                    }
-                                    let reg_btn = theme::button_enabled(
+                                    let build_btn = theme::button_enabled(
                                         ui,
                                         "Costruisci",
                                         ButtonVariant::Primary,
                                         ButtonSize::Small,
-                                        enabled_region,
+                                        enabled_map,
                                     )
-                                    .on_hover_text(if region_full {
-                                        format!(
-                                            "{} ha esaurito gli slot ({}/{}): clicca '+1 Slot' oppure cambia regione",
-                                            active_region.name,
-                                            active_region.used_slots,
-                                            active_region.max_slots
-                                        )
-                                    } else {
-                                        format!(
-                                            "Costruisci {} in {} · +{:.1} GW · {} · cantiere {}g\n{}",
-                                            option.name,
-                                            active_region.name,
-                                            option.capacity_gw,
-                                            format_billions(option.cost_b),
-                                            option.build_days,
-                                            option.description
-                                        )
-                                    });
-                                    if reg_btn.clicked() && enabled_region {
-                                        region_build_kind = Some(option.kind);
+                                    .on_hover_text(format!(
+                                        "Apre la mappa con gli slot (es. 0/6) di tutte le tue regioni per scegliere dove costruire {}\n+{:.1} GW · {} · cantiere {}g\n{}",
+                                        option.name,
+                                        option.capacity_gw,
+                                        format_billions(option.cost_b),
+                                        option.build_days,
+                                        option.description
+                                    ));
+                                    if build_btn.clicked() && enabled_map {
+                                        start_placement = Some(option.kind);
                                     }
                                 },
                             );
@@ -822,25 +798,8 @@ pub(crate) fn draw_tab_energy(
         placement.pending_kind = Some(kind);
         overlay.drawer_open = false;
         notice.message =
-            "Modalità posizionamento attiva: clicca sulla regione desiderata sulla mappa o sul globo."
+            "Scegli una regione sulla mappa (slot mostrati su ogni regione) e clicca per costruire!"
                 .into();
-    }
-    if let Some(kind) = region_build_kind {
-        sfx.play(SfxKind::UiClick);
-        placement.pending_kind = None;
-        notice.message = run_plant_in_region(
-            &world.0,
-            &world.2,
-            &world.4,
-            &world.5,
-            clock,
-            economies,
-            kind,
-            Some(active_region.name.clone()),
-            Some(active_region.max_slots),
-            Some(active_region.lat),
-            Some(active_region.lon),
-        );
     }
     ui.add_space(6.0);
     let Some(economy) = player_nation(economies) else {

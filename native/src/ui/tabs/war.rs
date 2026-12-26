@@ -15,40 +15,22 @@ pub(crate) fn war_choice_button(
     active: bool,
     enabled: bool,
 ) -> bool {
-    let (fill, stroke) = if active {
+    let (fill, stroke, text_color) = if active {
         (
             crate::theme::BUTTON_PRIMARY_TOP,
-            egui::Stroke::new(1.0, crate::theme::BUTTON_PRIMARY_BORDER),
+            egui::Stroke::new(1.2, crate::theme::BUTTON_PRIMARY_BORDER),
+            crate::theme::BUTTON_PRIMARY_TEXT,
         )
     } else {
-        let response = ui.add_enabled(
-            enabled,
-            egui::Button::new(
-                egui::RichText::new(label)
-                    .size(11.0)
-                    .color(crate::theme::TEXT_PRIMARY),
-            )
-            .fill(crate::theme::BUTTON_BG)
-            .stroke(egui::Stroke::new(1.0, crate::theme::BUTTON_HOVER_BORDER))
-            .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_SM)),
-        );
-        if response.hovered() {
-            (
-                crate::theme::BUTTON_BG_HOVER,
-                egui::Stroke::new(1.0, crate::theme::BORDER_STRONG),
-            )
-        } else {
-            (
-                crate::theme::BUTTON_BG,
-                egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE),
-            )
-        }
+        (
+            crate::theme::BUTTON_BG,
+            egui::Stroke::new(1.0, crate::theme::BORDER_MEDIUM),
+            crate::theme::TEXT_PRIMARY,
+        )
     };
-    let text = egui::RichText::new(label).size(11.0).color(if active {
-        crate::theme::BUTTON_PRIMARY_TEXT
-    } else {
-        crate::theme::TEXT_PRIMARY
-    });
+    let text = egui::RichText::new(label)
+        .font(crate::theme::font_ui_bold(ui.ctx(), 13.0))
+        .color(text_color);
     ui.add_enabled(
         enabled,
         egui::Button::new(text)
@@ -133,12 +115,25 @@ pub(crate) fn draw_tab_war(
 ) {
     let player = player_iso();
     let government = world.5.player_government;
-    let mut nations = nation_slice(economies);
-    let player_economy = nations
-        .iter()
-        .find(|economy| economy.iso_num == player)
-        .cloned();
+    let player_economy = player_nation(economies);
     let wars_snapshot = world.2.clone();
+    // Avoid cloning all 173 NationEconomy structs every frame: collect only
+    // nations actually involved in active wars (typically 2-6) for war UI reads,
+    // and only snapshot/write_back full state when the player clicks an action.
+    let mut relevant_isos: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    relevant_isos.insert(player);
+    for w in &wars_snapshot.fronts {
+        relevant_isos.insert(w.attacker.as_str());
+        relevant_isos.insert(w.defender.as_str());
+        for ally in &w.allies {
+            relevant_isos.insert(ally.as_str());
+        }
+    }
+    let war_nations: Vec<NationEconomy> = economies
+        .iter()
+        .filter(|(n, e)| relevant_isos.contains(n.iso_num.as_str()) || e.controller_iso == player)
+        .map(|(_, e)| e.clone())
+        .collect();
     let mut action: Option<WarUiAction> = None;
 
     // Dramatic AI-generated War Command Room header illustration.
@@ -278,7 +273,7 @@ pub(crate) fn draw_tab_war(
                 .size(12.0)
                 .color(crate::theme::TEXT_MUTED),
             );
-            let targets = crate::war::aid_targets(&wars_snapshot, &nations, player);
+            let targets = crate::war::aid_targets(&wars_snapshot, &war_nations, player);
             if targets.is_empty() {
                 ui.label(
                     egui::RichText::new("Nessuna nazione in conflitto disponibile per gli aiuti.")
@@ -410,10 +405,14 @@ pub(crate) fn draw_tab_war(
         } else {
             war.attacker.as_str()
         };
-        let Some(enemy) = nations.iter().find(|economy| economy.iso_num == enemy_iso) else {
+        let Some(enemy) = war_nations
+            .iter()
+            .find(|economy| economy.iso_num == enemy_iso)
+        else {
             continue;
         };
-        let Some(brief) = crate::war::front_brief(war, &nations, &wars_snapshot, &world.3, player)
+        let Some(brief) =
+            crate::war::front_brief(war, &war_nations, &wars_snapshot, &world.3, player)
         else {
             continue;
         };
@@ -593,7 +592,7 @@ pub(crate) fn draw_tab_war(
             });
     }
 
-    let held: Vec<(String, String, String)> = nations
+    let held: Vec<(String, String, String)> = war_nations
         .iter()
         .filter(|economy| economy.iso_num != player && economy.controller_iso == player)
         .map(|economy| {
@@ -636,6 +635,7 @@ pub(crate) fn draw_tab_war(
     }
 
     if let Some(pending) = action {
+        let mut nations = nation_slice(economies);
         let message = match pending {
             WarUiAction::Directive(index, directive) => {
                 crate::war::set_directive(&mut world.2, player, government, index, directive)

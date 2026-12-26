@@ -109,6 +109,7 @@ pub const BUTTON_BG: Color32 = Color32::from_rgba_unmultiplied_const(31, 38, 47,
 /// `.btn:hover` background rgba(42,51,62,0.96), lighter (theme.css:264).
 pub const BUTTON_BG_HOVER: Color32 = Color32::from_rgba_unmultiplied_const(42, 51, 62, 245);
 /// `.button:hover` border rgba(170,180,192,0.50).
+#[allow(dead_code)]
 pub const BUTTON_HOVER_BORDER: Color32 = Color32::from_rgba_unmultiplied_const(170, 180, 192, 128);
 /// Pressed `.btn` fill (CSS only translates 1px; we also darken the surface).
 pub const BUTTON_BG_PRESSED: Color32 = Color32::from_rgba_unmultiplied_const(22, 27, 34, 245);
@@ -465,6 +466,7 @@ pub fn font_carto_sea(ctx: &egui::Context, size: f32) -> egui::FontId {
     egui::FontId::new(size, resolved_carto_family(ctx, FONT_FAMILY_CARTO_SEA))
 }
 
+#[allow(dead_code)]
 pub fn font_carto_city(ctx: &egui::Context, size: f32) -> egui::FontId {
     egui::FontId::new(size, resolved_carto_family(ctx, FONT_FAMILY_CARTO_CITY))
 }
@@ -616,9 +618,22 @@ pub fn ensure_cartographic_fonts(ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
-/// Apply the war-room theme to the dark egui style of `ctx`.
+/// Apply the war-room theme once per `egui::Context` (skipping redundant
+/// per-frame `Visuals` rebuilds and `style_mut` writes to maximize FPS).
 pub fn apply_theme(ctx: &egui::Context) {
     ensure_cartographic_fonts(ctx);
+    let applied_id = egui::Id::new("geonexus_war_room_theme_applied_v2");
+    let already_applied = ctx.data_mut(|d| {
+        if d.get_temp::<bool>(applied_id).unwrap_or(false) {
+            true
+        } else {
+            d.insert_temp(applied_id, true);
+            false
+        }
+    });
+    if already_applied {
+        return;
+    }
     ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
         style.visuals = war_room_visuals();

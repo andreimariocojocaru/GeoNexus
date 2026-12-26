@@ -16,6 +16,11 @@ pub const THUMB_H: usize = 90;
 pub enum ArtKey {
     WarBanner,
     IntelBanner,
+    PolBanner,
+    PolRally,
+    PolTv,
+    PolSocial,
+    PolParliament,
     NewsWar,
     NewsIntel,
     NewsEconomy,
@@ -27,9 +32,14 @@ pub enum ArtKey {
 
 impl ArtKey {
     #[cfg(test)]
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 14] = [
         Self::WarBanner,
         Self::IntelBanner,
+        Self::PolBanner,
+        Self::PolRally,
+        Self::PolTv,
+        Self::PolSocial,
+        Self::PolParliament,
         Self::NewsWar,
         Self::NewsIntel,
         Self::NewsEconomy,
@@ -53,7 +63,7 @@ impl ArtKey {
 
     pub fn dimensions(self) -> [usize; 2] {
         match self {
-            Self::WarBanner | Self::IntelBanner => [BANNER_W, BANNER_H],
+            Self::WarBanner | Self::IntelBanner | Self::PolBanner => [BANNER_W, BANNER_H],
             _ => [THUMB_W, THUMB_H],
         }
     }
@@ -62,6 +72,11 @@ impl ArtKey {
         match self {
             Self::WarBanner => "war_banner",
             Self::IntelBanner => "intel_banner",
+            Self::PolBanner => "pol_banner",
+            Self::PolRally => "pol_rally",
+            Self::PolTv => "pol_tv",
+            Self::PolSocial => "pol_social",
+            Self::PolParliament => "pol_parliament",
             Self::NewsWar => "news_war",
             Self::NewsIntel => "news_intel",
             Self::NewsEconomy => "news_economy",
@@ -76,6 +91,11 @@ impl ArtKey {
         match self {
             Self::WarBanner => include_bytes!("../assets/art_rgba/war_banner.rgba"),
             Self::IntelBanner => include_bytes!("../assets/art_rgba/intel_banner.rgba"),
+            Self::PolBanner => include_bytes!("../assets/art_rgba/pol_banner.rgba"),
+            Self::PolRally => include_bytes!("../assets/art_rgba/pol_rally.rgba"),
+            Self::PolTv => include_bytes!("../assets/art_rgba/pol_tv.rgba"),
+            Self::PolSocial => include_bytes!("../assets/art_rgba/pol_social.rgba"),
+            Self::PolParliament => include_bytes!("../assets/art_rgba/pol_parliament.rgba"),
             Self::NewsWar => include_bytes!("../assets/art_rgba/news_war.rgba"),
             Self::NewsIntel => include_bytes!("../assets/art_rgba/news_intel.rgba"),
             Self::NewsEconomy => include_bytes!("../assets/art_rgba/news_economy.rgba"),
@@ -195,9 +215,14 @@ pub fn draw_header_banner(
     );
 }
 
-/// Draw a crisp framed 16:9 editorial thumbnail for a News card.
-pub fn draw_news_thumbnail(ui: &mut egui::Ui, category: &str, width: f32, height: f32) {
-    let key = ArtKey::news_for_category(category);
+/// Draw a crisp framed 16:9 editorial thumbnail for any embedded artwork key.
+pub fn draw_art_thumbnail(
+    ui: &mut egui::Ui,
+    key: ArtKey,
+    width: f32,
+    height: f32,
+    border: egui::Color32,
+) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let painter = ui.painter();
     let radius = egui::CornerRadius::same(6);
@@ -214,8 +239,19 @@ pub fn draw_news_thumbnail(ui: &mut egui::Ui, category: &str, width: f32, height
     painter.rect_stroke(
         rect,
         radius,
-        egui::Stroke::new(1.0, crate::theme::BORDER_MEDIUM),
+        egui::Stroke::new(1.1, border),
         egui::StrokeKind::Inside,
+    );
+}
+
+/// Draw a crisp framed 16:9 editorial thumbnail for a News card.
+pub fn draw_news_thumbnail(ui: &mut egui::Ui, category: &str, width: f32, height: f32) {
+    draw_art_thumbnail(
+        ui,
+        ArtKey::news_for_category(category),
+        width,
+        height,
+        crate::theme::BORDER_MEDIUM,
     );
 }
 

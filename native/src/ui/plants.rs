@@ -447,30 +447,167 @@ pub(crate) fn draw_plant_placement_overlay(
         return;
     }
 
-    let Some(pointer) = ctx.input(|i| i.pointer.hover_pos()) else {
-        return;
-    };
-    let banner_rect = banner.response.rect;
-    let point_v2 = Vec2::new(pointer.x, pointer.y);
-    let over_ui = banner_rect.contains(pointer)
-        || [
-            block.hud,
-            block.dock,
-            block.panel,
-            block.rail,
-            block.inspector,
-            block.ticker,
-        ]
-        .into_iter()
-        .flatten()
-        .any(|r| r.contains(point_v2));
-    if over_ui || block.modal_open {
-        return;
-    }
-
     let Some((camera, cam_transform)) = cameras.iter().next() else {
         return;
     };
+
+    // Draw live regional energy-slot pills (e.g. "Lombardia  0/8") across ALL
+    // regions of the player's nation right on the map/globe so the player sees
+    // every region's capacity at a glance before clicking to build!
+    let mut clicked_region_badge: Option<(String, u8, f32, f32)> = None;
+    let pointer_opt = ctx.input(|i| i.pointer.hover_pos());
+    let primary_clicked_frame = ctx.input(|i| i.pointer.primary_clicked());
+    let over_ui_now = pointer_opt.is_some_and(|pointer| {
+        let point_v2 = Vec2::new(pointer.x, pointer.y);
+        banner.response.rect.contains(pointer)
+            || [
+                block.hud,
+                block.dock,
+                block.panel,
+                block.rail,
+                block.inspector,
+                block.ticker,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|r| r.contains(point_v2))
+    });
+    if !block.modal_open {
+        if let (Some(idx), Some(econ), Some(iso2)) = (
+            province_index,
+            player_nation(economies),
+            crate::cities::iso_num_to_iso2(player_iso()),
+        ) {
+            let rect = ctx.viewport_rect();
+            let cam_dir = cam_transform.translation().normalize_or_zero();
+            let reg_painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("plant-region-slots"),
+            ));
+            let mut seen_names = std::collections::HashSet::new();
+            let mut placed_pills: Vec<egui::Rect> = Vec::new();
+            let mut reg_items: Vec<(String, f32, f32, usize, u8)> = Vec::new();
+            for prov in &idx.provinces {
+                if !prov.iso2.eq_ignore_ascii_case(iso2) {
+                    continue;
+                }
+                let trimmed = prov.name.trim();
+                if trimmed.is_empty() || !seen_names.insert(trimmed.to_lowercase()) {
+                    continue;
+                }
+                let (_, lat, lon, area) = crate::map::province_anchor(prov);
+                let base = crate::economy::base_region_slots(trimmed, area);
+                let max_s = econ.region_max_slots(trimmed, base);
+                let used = econ.region_used_slots(trimmed);
+                reg_items.push((trimmed.to_string(), lat, lon, used, max_s));
+            }
+            reg_items.sort_by(|a, b| b.4.cmp(&a.4).then_with(|| a.0.cmp(&b.0)));
+
+            for (rname, lat, lon, used, max_s) in reg_items {
+                let world = match view {
+                    MapView::Map => {
+                        let p = crate::map::flat_project(lon as f64, lat as f64);
+                        Vec3::new(p.x, p.y, 0.015)
+                    }
+                    MapView::Globe => {
+                        let w = lat_lon_to_vec3(lat, lon, GLOBE_RADIUS + 0.032);
+                        if w.normalize_or_zero().dot(cam_dir) <= 0.22 {
+                            continue;
+                        }
+                        w
+                    }
+                };
+                let Ok(vp) = camera.world_to_viewport(cam_transform, world) else {
+                    continue;
+                };
+                let pos = egui::pos2(vp.x, vp.y);
+                if !rect.contains(pos) {
+                    continue;
+                }
+                let is_full = used >= max_s as usize;
+                let pill_text = format!("{rname}  {used}/{max_s}");
+                let accent = if is_full {
+                    theme::ACCENT_CRIMSON
+                } else {
+                    theme::ACCENT_EMERALD
+                };
+                let galley = reg_painter.layout_no_wrap(
+                    pill_text,
+                    theme::font_ui_bold(ctx, 11.5),
+                    if is_full {
+                        theme::TEXT_DANGER
+                    } else {
+                        theme::TEXT_PRIMARY
+                    },
+                );
+                let pill_rect =
+                    egui::Rect::from_center_size(pos, galley.size() + egui::vec2(12.0, 6.0));
+                if placed_pills
+                    .iter()
+                    .any(|r| r.expand(3.0).intersects(pill_rect))
+                {
+                    continue;
+                }
+                let hovered_pill =
+                    !over_ui_now && pointer_opt.is_some_and(|p| pill_rect.contains(p));
+                let border_color = if hovered_pill && !is_full {
+                    theme::ACCENT_BRASS
+                } else {
+                    accent
+                };
+                let bg = if hovered_pill {
+                    egui::Color32::from_rgba_unmultiplied(32, 44, 56, 245)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(14, 19, 26, 228)
+                };
+                reg_painter.rect(
+                    pill_rect,
+                    egui::CornerRadius::same(5),
+                    bg,
+                    egui::Stroke::new(if hovered_pill { 1.8 } else { 1.2 }, border_color),
+                    egui::StrokeKind::Inside,
+                );
+                reg_painter.galley(
+                    pill_rect.center() - galley.size() * 0.5,
+                    galley,
+                    theme::TEXT_PRIMARY,
+                );
+                placed_pills.push(pill_rect);
+                if hovered_pill && primary_clicked_frame && !is_full {
+                    clicked_region_badge = Some((rname, max_s, lat, lon));
+                }
+            }
+        }
+    }
+
+    if let Some((reg_name, reg_max, lat, lon)) = clicked_region_badge {
+        sfx.play(SfxKind::UiClick);
+        placement.selected_region = Some(reg_name.clone());
+        notice.message = run_plant_in_region(
+            &world.0,
+            &world.2,
+            &world.4,
+            &world.5,
+            clock,
+            economies,
+            kind_key,
+            Some(reg_name),
+            Some(reg_max),
+            Some(lat),
+            Some(lon),
+        );
+        placement.pending_kind = None;
+        overlay.drawer_open = true;
+        return;
+    }
+
+    let Some(pointer) = pointer_opt else {
+        return;
+    };
+    if over_ui_now || block.modal_open {
+        return;
+    }
+
     let hit = pointer_to_lat_lon(view, camera, cam_transform, pointer);
     let valid_land = hit.is_some_and(|(lat, lon)| {
         land_index

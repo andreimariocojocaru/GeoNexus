@@ -140,20 +140,33 @@ pub(crate) fn economy_slider_row(
 ) -> Option<f64> {
     let metrics = laffer_row_metrics(value, min, max, laffer_peak);
     let mut next = value;
+    let mut changed_now = false;
     let mut commit = false;
-    let mut frame = egui::Frame::new();
-    if metrics.over_laffer {
-        frame = frame
-            .fill(crate::theme::LAFFER_ROW_OVER_BG)
-            .stroke(egui::Stroke::new(1.0, crate::theme::LAFFER_ROW_OVER_BORDER))
-            .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_MD))
-            .inner_margin(egui::Margin::symmetric(9, 7));
-    }
+    // Always keep IDENTICAL padding, corner radius, and 1px stroke width whether
+    // below or over the Laffer peak so the slider track width/Y-offset NEVER
+    // jumps underneath the pointer while dragging across the threshold.
+    let (fill, stroke) = if metrics.over_laffer {
+        (
+            crate::theme::LAFFER_ROW_OVER_BG,
+            egui::Stroke::new(1.0, crate::theme::LAFFER_ROW_OVER_BORDER),
+        )
+    } else {
+        (
+            egui::Color32::from_rgba_unmultiplied(18, 24, 31, 145),
+            egui::Stroke::new(1.0, crate::theme::BORDER_SUBTLE),
+        )
+    };
+    let frame = egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(egui::CornerRadius::same(crate::theme::RADIUS_MD))
+        .inner_margin(egui::Margin::symmetric(10, 8));
     frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(label)
-                    .font(crate::theme::font_ui_bold(ui.ctx(), 14.0))
+                    .font(crate::theme::font_ui_bold(ui.ctx(), 14.5))
                     .color(crate::theme::TEXT_PRIMARY),
             );
             if let Some(peak) = laffer_peak {
@@ -173,7 +186,7 @@ pub(crate) fn economy_slider_row(
                 let badge_text = if metrics.over_laffer {
                     format!("Oltre Laffer ({peak:.0}%)")
                 } else {
-                    format!("Picco Laffer {peak:.0}%)")
+                    format!("Picco Laffer {peak:.0}%")
                 };
                 let tooltip = if metrics.over_laffer {
                     format!(
@@ -189,12 +202,11 @@ pub(crate) fn economy_slider_row(
                     .fill(bg)
                     .stroke(egui::Stroke::new(1.0, border))
                     .corner_radius(egui::CornerRadius::same(4))
-                    .inner_margin(egui::Margin::symmetric(5, 1))
+                    .inner_margin(egui::Margin::symmetric(6, 2))
                     .show(ui, |ui| {
                         ui.label(
                             egui::RichText::new(badge_text)
-                                .size(9.5)
-                                .strong()
+                                .font(crate::theme::font_ui_bold(ui.ctx(), 11.0))
                                 .color(text),
                         );
                     });
@@ -203,7 +215,7 @@ pub(crate) fn economy_slider_row(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(&value_text)
-                        .font(crate::theme::font_ui_bold(ui.ctx(), 13.5))
+                        .font(crate::theme::font_ui_bold(ui.ctx(), 14.5))
                         .color(value_color),
                 );
             });
@@ -214,6 +226,7 @@ pub(crate) fn economy_slider_row(
                 .step_by(0.5)
                 .show_value(false),
         );
+        changed_now = enabled && response.changed();
         if let Some(preview) = preview {
             preview(ui, next);
         }
@@ -230,7 +243,8 @@ pub(crate) fn economy_slider_row(
                 egui::CornerRadius::same(2),
                 crate::theme::LAFFER_BAR_OK,
             );
-            let peak_x = bar_rect.left() + bar_rect.width() * (peak_pct as f32 / 100.0).clamp(0.0, 1.0);
+            let peak_x =
+                bar_rect.left() + bar_rect.width() * (peak_pct as f32 / 100.0).clamp(0.0, 1.0);
             if peak_x < bar_rect.right() {
                 let red_rect =
                     egui::Rect::from_min_max(egui::pos2(peak_x, bar_rect.top()), bar_rect.max);
@@ -263,36 +277,45 @@ pub(crate) fn economy_slider_row(
                 "Zona ottimale fino al {peak_label:.0}% · Rendimenti decrescenti oltre {peak_label:.0}%"
             ));
         }
-        if metrics.over_laffer {
-            ui.horizontal(|ui| {
-                crate::icons::icon(
-                    ui,
-                    Icon::AlertTriangle,
-                    12.0,
-                    crate::theme::LAFFER_WARNING_TEXT,
-                );
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!(
-                            "Oltre il picco di Laffer: resa effettiva {:.1}% ({}% di efficienza) — evasione, contrazione economica e proteste.",
-                            metrics.effective, metrics.efficiency_pct
-                        ))
-                        .size(11.0)
-                        .color(crate::theme::LAFFER_WARNING_TEXT),
-                    )
-                    .wrap(),
-                );
-            });
-        } else {
-            ui.label(
-                egui::RichText::new(hint)
-                    .size(11.0)
-                    .color(crate::theme::TEXT_MUTED),
-            );
-        }
-        commit = enabled && ((response.changed() && !response.dragged()) || response.drag_stopped());
+        // Fixed single-height status slot so crossing Laffer NEVER shifts row Y
+        // coordinates underneath the mouse pointer while dragging.
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 20.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                if metrics.over_laffer {
+                    crate::icons::icon(
+                        ui,
+                        Icon::AlertTriangle,
+                        13.0,
+                        crate::theme::LAFFER_WARNING_TEXT,
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!(
+                                "Oltre picco Laffer: resa effettiva {:.1}% ({}% eff.) — evasione e contrazione.",
+                                metrics.effective, metrics.efficiency_pct
+                            ))
+                            .size(12.0)
+                            .color(crate::theme::LAFFER_WARNING_TEXT),
+                        )
+                        .truncate(),
+                    );
+                } else {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(hint)
+                                .size(12.0)
+                                .color(crate::theme::TEXT_MUTED),
+                        )
+                        .truncate(),
+                    );
+                }
+            },
+        );
+        commit = enabled && (changed_now || response.drag_stopped());
     });
-    if commit && (next - value).abs() > 1e-9 {
+    if (commit || changed_now) && (next - value).abs() > 1e-9 {
         Some(next)
     } else {
         None
@@ -651,24 +674,15 @@ pub(crate) fn draw_tab_economy(
                 } else {
                     format!("{current:.1}%")
                 };
-                let mut draft = economy_ui.draft.clone();
                 let mut preview_cb = |ui: &mut egui::Ui, candidate: f64| {
-                    if !read_only {
-                        draft.set(field, candidate);
-                    }
                     let line = preview_tax_change(economy, field, candidate)
                         .map(|preview| {
                             format!(
-                                "Gettito stimato: {} | Saldo {:+.2} mld $/mese | Consenso {:+.1} pt | Inflazione {:+.2} pt{}",
+                                "Gettito: {} · Saldo {:+.2}B/m · Consenso {:+.1} · Infl. {:+.2}",
                                 format_billions(preview.revenue_b),
                                 preview.balance_delta_b,
                                 preview.approval_delta_pt,
                                 preview.inflation_delta_pt,
-                                if preview.over_laffer {
-                                    " | oltre soglia Laffer"
-                                } else {
-                                    ""
-                                }
                             )
                         })
                         .or_else(|| {
@@ -677,14 +691,17 @@ pub(crate) fn draw_tab_economy(
                             })
                         });
                     if let Some(line) = line {
-                        ui.label(
-                            egui::RichText::new(line)
-                                .size(10.0)
-                                .color(crate::theme::TEXT_SECONDARY),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(line)
+                                    .size(12.0)
+                                    .color(crate::theme::TEXT_SECONDARY),
+                            )
+                            .truncate(),
                         );
                     }
                 };
-                let _ = economy_slider_row(
+                if let Some(updated) = economy_slider_row(
                     ui,
                     label,
                     hint,
@@ -700,9 +717,10 @@ pub(crate) fn draw_tab_economy(
                     },
                     laffer_peak,
                     Some(&mut preview_cb),
-                );
-                if !read_only {
-                    economy_ui.draft = draft;
+                ) {
+                    if !read_only {
+                        economy_ui.draft.set(field, updated);
+                    }
                 }
             }
         }
@@ -783,29 +801,39 @@ pub(crate) fn draw_tab_economy(
                         crate::economy::format_billions(monthly_cost)
                     )
                 };
-                let mut draft = economy_ui.draft.clone();
                 let mut preview_cb = |ui: &mut egui::Ui, candidate: f64| {
-                    if !read_only {
-                        draft.set(field, candidate);
-                    }
-                    if let Some(preview) =
+                    let text = if let Some(preview) =
                         crate::economy::preview_budget_change(economy, field, candidate)
                     {
                         if (candidate - current).abs() > 0.005 {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Costo stimato: {}/m | Saldo {:+.2} mld $/mese | Consenso {:+.1} pt",
-                                    format_billions(preview.revenue_b),
-                                    preview.balance_delta_b,
-                                    preview.approval_delta_pt
-                                ))
-                                .size(10.0)
-                                .color(crate::theme::TEXT_SECONDARY),
-                            );
+                            format!(
+                                "Costo stimato: {}/m · Saldo {:+.2}B/m · Consenso {:+.1}",
+                                format_billions(preview.revenue_b),
+                                preview.balance_delta_b,
+                                preview.approval_delta_pt
+                            )
+                        } else {
+                            format!(
+                                "Spesa attuale: {}/m ({current:.1}% PIL)",
+                                format_billions(monthly_cost)
+                            )
                         }
-                    }
+                    } else {
+                        format!(
+                            "Spesa attuale: {}/m ({current:.1}% PIL)",
+                            format_billions(monthly_cost)
+                        )
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(text)
+                                .size(12.0)
+                                .color(crate::theme::TEXT_SECONDARY),
+                        )
+                        .truncate(),
+                    );
                 };
-                let _ = economy_slider_row(
+                if let Some(updated) = economy_slider_row(
                     ui,
                     label,
                     hint,
@@ -817,9 +845,10 @@ pub(crate) fn draw_tab_economy(
                     crate::theme::ACCENT_EMERALD,
                     None,
                     Some(&mut preview_cb),
-                );
-                if !read_only {
-                    economy_ui.draft = draft;
+                ) {
+                    if !read_only {
+                        economy_ui.draft.set(field, updated);
+                    }
                 }
             }
             // Issue #10: selectable active national research program card.

@@ -13,8 +13,9 @@ pub(crate) fn parse_hex_color(value: &str, fallback: egui::Color32) -> egui::Col
     egui::Color32::from_rgb(r, g, b)
 }
 
-/// High-definition studio portrait with zero-duplicate roster resolution,
-/// rounded studio frame, brass/steel rim, and crisp linear scaling.
+/// High-definition studio portrait with zero-duplicate cached roster
+/// resolution, Lanczos-2 mip-matched texture scaling (zero bilinear grain),
+/// rounded studio frame, and brass/steel rim.
 pub(crate) fn draw_politician_portrait_in_roster(
     ui: &mut egui::Ui,
     person: &crate::cabinet::Politician,
@@ -22,8 +23,9 @@ pub(crate) fn draw_politician_portrait_in_roster(
     iso_num: Option<&str>,
     size: f32,
 ) {
-    let resolved = crate::portraits::resolve_portrait_in_roster(person, roster, iso_num);
-    if let Some(texture) = crate::portraits::texture_for(ui.ctx(), resolved.key) {
+    let resolved =
+        crate::portraits::resolve_portrait_in_roster_cached(ui.ctx(), person, roster, iso_num);
+    if let Some(texture) = crate::portraits::texture_for_size(ui.ctx(), resolved.key, size) {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
         let corner = egui::CornerRadius::same((size * 0.10).round().clamp(4.0, 14.0) as u8);
         let uv = if resolved.mirror {

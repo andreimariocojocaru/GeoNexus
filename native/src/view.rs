@@ -56,32 +56,46 @@ fn sync_view_visibility(
         .map(|settings| graphics_profile(&settings.graphics));
     let show_atmosphere = profile.as_ref().is_none_or(|profile| profile.atmosphere);
     let show_stars = profile.as_ref().is_none_or(|profile| profile.stars);
+    let globe_target = if show_map {
+        Visibility::Hidden
+    } else {
+        Visibility::Visible
+    };
+    let map_target = if show_map {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    let atmosphere_target = if !show_map && show_atmosphere {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    let stars_target = if show_stars {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    // Only mutate `Visibility` when the value actually changes so Bevy does not
+    // re-run visibility/extraction/picking invalidation across ~400 entities every frame.
     for mut visibility in &mut globe {
-        *visibility = if show_map {
-            Visibility::Hidden
-        } else {
-            Visibility::Visible
-        };
+        if *visibility != globe_target {
+            *visibility = globe_target;
+        }
     }
     for mut visibility in &mut map {
-        *visibility = if show_map {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
+        if *visibility != map_target {
+            *visibility = map_target;
+        }
     }
     for mut visibility in &mut atmosphere {
-        *visibility = if !show_map && show_atmosphere {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
+        if *visibility != atmosphere_target {
+            *visibility = atmosphere_target;
+        }
     }
     for mut visibility in &mut stars {
-        *visibility = if show_stars {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
+        if *visibility != stars_target {
+            *visibility = stars_target;
+        }
     }
 }

@@ -1180,6 +1180,14 @@ fn hoi4_cartographic_fonts_seas_and_city_labels_render_cleanly() {
     assert!(city_label_font(12.0, false) >= 11.5);
     assert!(city_label_font(12.0, true) > city_label_font(12.0, false));
 
+    // Country labels on 2D map and 3D globe use uppercase Italian names, never English GeoJSON names.
+    assert_eq!(hoi4_country_label("380", "Italy"), "ITALIA");
+    assert_eq!(hoi4_country_label("250", "France"), "FRANCIA");
+    assert_eq!(hoi4_country_label("724", "Spain"), "SPAGNA");
+    assert_eq!(hoi4_country_label("348", "Hungary"), "UNGHERIA");
+    assert_eq!(hoi4_country_label("642", "Romania"), "ROMANIA");
+    assert_eq!(hoi4_country_label("304", "Greenland"), "GROENLANDIA");
+
     let (small_f, small_s) = country_label_style("ITALIA", 11.0, 75.0);
     let (wide_f, wide_s) = country_label_style("RUSSIA", 11.0, 420.0);
     assert!(wide_f >= small_f);

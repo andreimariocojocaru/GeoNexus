@@ -92,12 +92,7 @@ pub(crate) fn draw_tab_world(
     world_ui: &mut WorldUiState,
 ) {
     let player_iso = player_iso();
-    let nations = nation_slice(economies);
-    let Some(player) = nations
-        .iter()
-        .find(|nation| nation.iso_num == player_iso)
-        .cloned()
-    else {
+    let Some(player) = player_nation(economies) else {
         ui.label("Nazione giocatore assente");
         return;
     };
@@ -236,9 +231,22 @@ pub(crate) fn draw_tab_world(
             }
         }
     });
+    struct WorldRow {
+        iso: String,
+        name: String,
+        gdp_b: f64,
+        meta_text: String,
+        rel: i64,
+        treaties: i64,
+        at_war: bool,
+        has_trade: bool,
+        has_energy: bool,
+        sanctioned: bool,
+    }
     let q = world_ui.search.trim().to_lowercase();
-    let mut rows: Vec<(&NationEconomy, i64, i64, bool, bool, bool, bool)> = nations
+    let mut rows: Vec<WorldRow> = economies
         .iter()
+        .map(|(_, nation)| nation)
         .filter(|nation| nation.iso_num != player_iso)
         .filter_map(|nation| {
             if !q.is_empty()
@@ -279,25 +287,43 @@ pub(crate) fn draw_tab_world(
                 WorldFilter::Rivals => rel < -15.0 || at_war || sanctioned,
                 WorldFilter::All => true,
             };
-            keep.then_some((
-                nation,
-                rel.round() as i64,
-                treaties as i64,
+            if !keep {
+                return None;
+            }
+            let meta_text = format!(
+                "PIL {} · {}",
+                crate::economy::format_billions(nation.gdp_b),
+                nation
+                    .bloc
+                    .map(|bloc| bloc.label().to_string())
+                    .unwrap_or_else(|| if nation.alliances.is_empty() {
+                        nation.continent.clone()
+                    } else {
+                        nation.alliances.join(", ")
+                    })
+            );
+            Some(WorldRow {
+                iso: nation.iso_num.clone(),
+                name: nation.name.clone(),
+                gdp_b: nation.gdp_b,
+                meta_text,
+                rel: rel.round() as i64,
+                treaties: treaties as i64,
                 at_war,
                 has_trade,
                 has_energy,
                 sanctioned,
-            ))
+            })
         })
         .collect();
-    rows.sort_by(|a, b| b.0.gdp_b.total_cmp(&a.0.gdp_b));
+    rows.sort_by(|a, b| b.gdp_b.total_cmp(&a.gdp_b));
     let total_rows = rows.len();
     let visible_rows = world_visible_count(total_rows, world_ui.world_limit);
     let mut show_more = false;
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(format!("Mostrate {visible_rows} di {total_rows}"))
-                .size(10.5)
+                .size(11.5)
                 .color(crate::theme::TEXT_MUTED),
         );
         if visible_rows < total_rows {
@@ -319,8 +345,19 @@ pub(crate) fn draw_tab_world(
     let can_gov_act = world.5.player_government;
     let mut pending_action: Option<(String, crate::foreign::ForeignAction)> = None;
     let mut pending_select: Option<(String, bool)> = None;
-    for (nation, rel, treaties, at_war, has_trade, has_energy, sanctioned) in rows {
-        let iso = nation.iso_num.clone();
+    for row in rows {
+        let WorldRow {
+            iso,
+            name,
+            meta_text,
+            rel,
+            treaties,
+            at_war,
+            has_trade,
+            has_energy,
+            sanctioned,
+            ..
+        } = row;
         let rel_color = if at_war {
             crate::theme::ACCENT_CRIMSON
         } else if rel >= 40 {
@@ -335,18 +372,6 @@ pub(crate) fn draw_tab_world(
         } else {
             format!("{}{rel}", if rel >= 0 { "+" } else { "" })
         };
-        let meta_text = format!(
-            "PIL {} · {}",
-            crate::economy::format_billions(nation.gdp_b),
-            nation
-                .bloc
-                .map(|bloc| bloc.label().to_string())
-                .unwrap_or_else(|| if nation.alliances.is_empty() {
-                    nation.continent.clone()
-                } else {
-                    nation.alliances.join(", ")
-                })
-        );
         egui::Frame::new()
             .fill(egui::Color32::from_rgba_unmultiplied(22, 28, 35, 235))
             .stroke(egui::Stroke::new(
@@ -377,9 +402,8 @@ pub(crate) fn draw_tab_world(
                     let name_response = ui.add_sized(
                         [name_width, 18.0],
                         egui::Label::new(
-                            egui::RichText::new(&nation.name)
-                                .size(13.0)
-                                .strong()
+                            egui::RichText::new(&name)
+                                .font(crate::theme::font_ui_bold(ui.ctx(), 14.0))
                                 .color(crate::theme::TEXT_PRIMARY),
                         )
                         .truncate()
@@ -387,7 +411,7 @@ pub(crate) fn draw_tab_world(
                     );
                     let name_response = name_response
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(&nation.name);
+                        .on_hover_text(&name);
                     if name_response.clicked() {
                         pending_select = Some((iso.clone(), false));
                     }
